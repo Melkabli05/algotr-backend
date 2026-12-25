@@ -1,9 +1,26 @@
+from datetime import date
+from typing import Literal
+
 import numpy as np
 import pandas as pd
+from pydantic import BaseModel
 
 from app.features.systematic.schemas import StrategySpec
 
 VOLATILITY_WINDOW = 20
+
+
+class Signal(BaseModel, frozen=True):
+    """Minimal standardized signal contract shared across systematic, scanner, and ML sleeves."""
+
+    symbol: str
+    as_of: date
+    name: str
+    value: float
+    direction: Literal[-1, 0, 1]
+    horizon_days: int
+    version: str
+    source: Literal["systematic", "scanner", "ml"]
 
 
 def sma_trend(close: pd.Series, window: int) -> pd.Series:

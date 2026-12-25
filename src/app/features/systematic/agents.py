@@ -92,9 +92,19 @@ def feature_version() -> dict[str, str]:
     return {"agent_features": code, "sentiment_24h": "v2"}
 
 
-def admission(model: Model, artifact: str) -> list[dict[str, Any]]:
-    """What a freshly trained version must show before it may even challenge the champion."""
-    return [
+def admission(
+    model: Model,
+    artifact: str,
+    *,
+    oos_sharpe: float | None = None,
+    baseline_sharpe: float | None = None,
+) -> list[dict[str, Any]]:
+    """What a freshly trained version must show before it may challenge the champion.
+
+    Requires positive in-sample learning, a persisted weights artifact, and—whenever out-of-sample
+    evaluation is available—positive OOS Sharpe that beats the simple baseline.
+    """
+    checks: list[dict[str, Any]] = [
         {
             "name": "Learned from its training window",
             "passed": model.in_sample_sharpe > 0,
@@ -106,6 +116,23 @@ def admission(model: Model, artifact: str) -> list[dict[str, Any]]:
             "detail": artifact,
         },
     ]
+    if oos_sharpe is not None:
+        checks.append(
+            {
+                "name": "Positive out-of-sample Sharpe",
+                "passed": oos_sharpe > 0,
+                "detail": f"OOS Sharpe {oos_sharpe:.2f}",
+            }
+        )
+    if oos_sharpe is not None and baseline_sharpe is not None:
+        checks.append(
+            {
+                "name": "Beats simple baseline out-of-sample",
+                "passed": oos_sharpe > baseline_sharpe,
+                "detail": f"OOS Sharpe {oos_sharpe:.2f} vs baseline {baseline_sharpe:.2f}",
+            }
+        )
+    return checks
 
 
 def head_to_head(challenger: Shadow, champion: Shadow) -> tuple[float, float, int]:

@@ -71,15 +71,37 @@ class AuditLog:
         found = [Entry.model_validate_json(line) for line in lines]
         return found if limit is None else found[-limit:]
 
+    def _last_entry(self) -> Entry | None:
+        """Read only the last non-empty JSONL entry in O(1) I/O instead of parsing the file."""
+        if not self.path.exists():
+            return None
+        with self.path.open("rb") as log:
+            log.seek(0, 2)
+            end = log.tell()
+            if end == 0:
+                return None
+            chunk_size = 8192
+            position = end
+            buffer = b""
+            while position > 0:
+                read_len = min(chunk_size, position)
+                position -= read_len
+                log.seek(position)
+                buffer = log.read(read_len) + buffer
+                lines = [line for line in buffer.splitlines() if line.strip()]
+                if len(lines) >= 2 or (position == 0 and lines):
+                    return Entry.model_validate_json(lines[-1].decode("utf-8"))
+        return None
+
     def record(self, kind: str, payload: dict[str, Any]) -> Entry:
         with self.lock:
-            last = self.entries(1)
+            last = self._last_entry()
             body: dict[str, Any] = {
-                "seq": last[0].seq + 1 if last else 1,
+                "seq": last.seq + 1 if last else 1,
                 "time": datetime.now(UTC).isoformat(),
                 "kind": kind,
                 "payload": to_jsonable_python(payload, inf_nan_mode="null", fallback=str),
-                "previous": last[0].hash if last else GENESIS,
+                "previous": last.hash if last else GENESIS,
             }
             entry = Entry(**body, hash=chain_hash(body))
             self.path.parent.mkdir(parents=True, exist_ok=True)

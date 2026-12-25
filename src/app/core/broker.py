@@ -56,10 +56,51 @@ def hardened[C: StockHistoricalDataClient | CryptoHistoricalDataClient | NewsCli
     return client
 
 
+def check_static_mode(settings: Settings) -> None:
+    """Fail fast if ALPACA_PAPER disagrees with ALPACA_TRADING_MODE or key prefix."""
+    expected_paper = settings.alpaca_trading_mode == "paper"
+    if settings.alpaca_paper != expected_paper:
+        raise RuntimeError(
+            f"Refusing to create trading client: ALPACA_PAPER={settings.alpaca_paper} "
+            f"disagrees with ALPACA_TRADING_MODE={settings.alpaca_trading_mode}"
+        )
+    key = settings.alpaca_api_key.upper()
+    if settings.alpaca_trading_mode == "paper" and key.startswith("AK"):
+        raise RuntimeError(
+            "Refusing to create trading client: live API key (AK*) configured in paper mode"
+        )
+    if settings.alpaca_trading_mode == "live" and key.startswith("PK"):
+        raise RuntimeError(
+            "Refusing to create trading client: paper API key (PK*) configured in live mode"
+        )
+
+
+def verify_trading_account(client: TradingClient, settings: Settings | None = None) -> None:
+    """Verify the broker account itself matches the configured trading mode (PA* vs live)."""
+    cfg = settings or get_settings()
+    check_static_mode(cfg)
+    account = client.get_account()
+    number = str(
+        account.get("account_number", "")
+        if isinstance(account, dict)
+        else getattr(account, "account_number", "") or ""
+    )
+    is_paper_account = number.upper().startswith("PA")
+    if cfg.alpaca_trading_mode == "paper" and not is_paper_account:
+        raise RuntimeError(
+            f"Refusing to run in paper mode: account {number or '?'} is not a paper account (PA*)"
+        )
+    if cfg.alpaca_trading_mode == "live" and is_paper_account:
+        raise RuntimeError(
+            f"Refusing to run in live mode: account {number or '?'} is a paper account (PA*)"
+        )
+
+
 @lru_cache
 def get_trading_client() -> TradingClient:
-    """Trading client with strict connect/read timeouts and zero automatic retries."""
+    """Trading client with static mode validation, strict timeouts, and zero automatic retries."""
     settings = get_settings()
+    check_static_mode(settings)
     client = TradingClient(
         settings.alpaca_api_key,
         settings.alpaca_api_secret,

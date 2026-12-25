@@ -424,8 +424,6 @@ class CommandStrategy(Strategy):
         if halted:
             return f"Trading is halted: {why or 'kill switch'}"
         symbol = payload["symbol"]
-        if "/" in symbol:
-            return None
         found = commands.verdict(connection, symbol)
         if found is None:
             return f"{symbol} has no Shariah verdict on record; the screen fails closed"

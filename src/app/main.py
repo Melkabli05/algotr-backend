@@ -19,6 +19,7 @@ from app.core.broker import (
     get_news_client,
     get_stock_data_client,
     get_trading_client,
+    verify_trading_account,
 )
 from app.core.cors import allow_origins
 from app.core.database import transaction
@@ -112,6 +113,9 @@ def node_running() -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    if settings.environment == "production" or settings.alpaca_trading_mode == "live":
+        await asyncio.to_thread(verify_trading_account, get_trading_client(), settings)
     await asyncio.to_thread(open_registry)
     app.state.hub = Hub()
     app.state.stream_health = StreamHealth()
@@ -205,7 +209,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.agents.mood = app.state.scanner
     app.state.scanner.start()
     app.state.icebergs = IcebergDesk(get_trading_client())
-    app.state.icebergs.start()
     app.state.algos = AlgoDesk(
         get_trading_client(),
         get_stock_data_client(),
@@ -213,7 +216,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         get_settings().data_feed,
         guard=app.state.book,
     )
-    app.state.algos.start()
+    if settings.legacy_order_desks:
+        app.state.icebergs.start()
+        app.state.algos.start()
     app.state.ledger = Ledger(get_trading_client(), log=app.state.automation.audit)
     app.state.ledger.start()
     app.state.hub.listen(lambda event: nudge_on_fill(app, event))

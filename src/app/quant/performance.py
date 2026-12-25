@@ -44,22 +44,33 @@ def strategy_returns(
     turnover.iloc[0] = held.iloc[0].abs().sum()
     cost = turnover * fee_bps / 10_000
     if opens is None:
-        return (held * closes.pct_change()).sum(axis=1) - cost
+        gross = (held * closes.pct_change()).sum(axis=1)
+        return (1 + gross) * (1 - cost) - 1
     before = held.shift(1).fillna(0.0)
     night = (before * (opens / closes.shift(1) - 1)).sum(axis=1)
     day = (held * (closes / opens - 1)).sum(axis=1)
-    return (1 + night) * (1 + day) - 1 - cost
+    return (1 + night) * (1 + day) * (1 - cost) - 1
 
 
-def metrics(returns: pd.Series, held: pd.DataFrame, periods_per_year: int) -> Metrics:
+def metrics(
+    returns: pd.Series,
+    held: pd.DataFrame,
+    periods_per_year: int,
+    risk_free: float = 0.0,
+) -> Metrics:
+    turnover = held.diff().abs().sum(axis=1)
+    if len(turnover):
+        turnover.iloc[0] = held.iloc[0].abs().sum()
     return Metrics(
         total_return=float(empyrical.cum_returns_final(returns)),
         cagr=float(empyrical.annual_return(returns, annualization=periods_per_year)),
         volatility=float(empyrical.annual_volatility(returns, annualization=periods_per_year)),
-        sharpe=float(empyrical.sharpe_ratio(returns, annualization=periods_per_year)),
+        sharpe=float(
+            empyrical.sharpe_ratio(returns, risk_free=risk_free, annualization=periods_per_year)
+        ),
         max_drawdown=float(empyrical.max_drawdown(returns)),
         exposure=float(held.sum(axis=1).mean()),
-        turnover=float(held.diff().abs().sum(axis=1).mean() * periods_per_year),
+        turnover=float(turnover.mean() * periods_per_year),
     )
 
 
@@ -69,12 +80,15 @@ def sensitivity_at(
     held: pd.DataFrame,
     periods_per_year: int,
     opens: pd.DataFrame | None = None,
+    risk_free: float = 0.0,
 ) -> Sensitivity:
     returns = strategy_returns(closes, held, fee_bps, opens)
     return Sensitivity(
         fee_bps=fee_bps,
         cagr=float(empyrical.annual_return(returns, annualization=periods_per_year)),
-        sharpe=float(empyrical.sharpe_ratio(returns, annualization=periods_per_year)),
+        sharpe=float(
+            empyrical.sharpe_ratio(returns, risk_free=risk_free, annualization=periods_per_year)
+        ),
     )
 
 

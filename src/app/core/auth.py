@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.settings import get_settings
 
-PUBLIC_PATHS = frozenset({"/health", "/metrics"})
+PUBLIC_PATHS = frozenset({"/health"})
 BEARER_PREFIX = "bearer "
 
 Scope = MutableMapping[str, Any]
@@ -40,22 +40,28 @@ def _token_from_query(query_string: bytes) -> str | None:
 
 
 class BearerAuthMiddleware:
-    """Optional timing-safe Bearer authentication for HTTP and WebSocket routes.
+    """Timing-safe Bearer authentication for HTTP and WebSocket routes.
 
-    Inactive when `API_AUTH_TOKEN` is unset so local development works out of the box; when
-    configured, protects all routes except `/health`, `/metrics`, and CORS `OPTIONS` preflights.
+    Protects every route except `/health` and CORS `OPTIONS` preflights. In `production` or
+    `live` trading mode (when `fail_closed_provider` returns True), missing `API_AUTH_TOKEN`
+    fails closed with HTTP 503 / WebSocket close 1011 instead of allowing unauthenticated access.
+    WebSocket query-string tokens (`?token=`) are disabled by default to avoid URL secret leakage.
     """
 
-    def __init__(self, app: ASGIApp, token_provider: Callable[[], str | None]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        token_provider: Callable[[], str | None],
+        *,
+        fail_closed_provider: Callable[[], bool] | None = None,
+        allow_query_token_provider: Callable[[], bool] | None = None,
+    ) -> None:
         self.app = app
         self.token_provider = token_provider
+        self.fail_closed_provider = fail_closed_provider or (lambda: False)
+        self.allow_query_token_provider = allow_query_token_provider or (lambda: False)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        expected = self.token_provider()
-        if not expected:
-            await self.app(scope, receive, send)
-            return
-
         kind = scope.get("type")
         if kind == "http":
             method = str(scope.get("method", "")).upper()
@@ -63,6 +69,24 @@ class BearerAuthMiddleware:
             if method == "OPTIONS" or path in PUBLIC_PATHS:
                 await self.app(scope, receive, send)
                 return
+
+        expected = self.token_provider()
+        if not expected:
+            if self.fail_closed_provider():
+                if kind == "http":
+                    response = JSONResponse(
+                        {"detail": "Authentication is not configured"},
+                        status_code=503,
+                    )
+                    await response(scope, receive, send)
+                    return
+                if kind == "websocket":
+                    await send({"type": "websocket.close", "code": 1011})
+                    return
+            await self.app(scope, receive, send)
+            return
+
+        if kind == "http":
             provided = _bearer_from_headers(scope.get("headers", ()))
             if provided is None or not hmac.compare_digest(provided, expected):
                 response = JSONResponse(
@@ -76,9 +100,9 @@ class BearerAuthMiddleware:
             return
 
         if kind == "websocket":
-            provided = _bearer_from_headers(scope.get("headers", ())) or _token_from_query(
-                bytes(scope.get("query_string", b""))
-            )
+            provided = _bearer_from_headers(scope.get("headers", ()))
+            if provided is None and self.allow_query_token_provider():
+                provided = _token_from_query(bytes(scope.get("query_string", b"")))
             if provided is None or not hmac.compare_digest(provided, expected):
                 await send({"type": "websocket.close", "code": 4401})
                 return
@@ -89,8 +113,24 @@ class BearerAuthMiddleware:
 
 
 def install_bearer_auth(
-    app: FastAPI, token_provider: Callable[[], str | None] | None = None
+    app: FastAPI,
+    token_provider: Callable[[], str | None] | None = None,
+    *,
+    fail_closed_provider: Callable[[], bool] | None = None,
+    allow_query_token_provider: Callable[[], bool] | None = None,
 ) -> None:
-    """Attach optional Bearer token enforcement (enabled whenever `API_AUTH_TOKEN` is set)."""
+    """Attach Bearer token enforcement (fails closed in production or live trading mode)."""
     provider = token_provider or (lambda: get_settings().api_auth_token)
-    app.add_middleware(BearerAuthMiddleware, token_provider=provider)
+    fail_closed = fail_closed_provider or (
+        lambda: (
+            get_settings().environment == "production"
+            or get_settings().alpaca_trading_mode == "live"
+        )
+    )
+    allow_query = allow_query_token_provider or (lambda: get_settings().allow_ws_query_token)
+    app.add_middleware(
+        BearerAuthMiddleware,
+        token_provider=provider,
+        fail_closed_provider=fail_closed,
+        allow_query_token_provider=allow_query,
+    )

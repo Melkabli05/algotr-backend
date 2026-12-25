@@ -60,12 +60,15 @@ def expected_sessions(symbol: str, start: date, end: date) -> pd.DatetimeIndex:
 
 def last_finished(symbol: str, now: datetime) -> date | None:
     """The last session whose daily bar is complete before `now`."""
-    today = pd.Timestamp(now).tz_convert("UTC").normalize().tz_localize(None)
+    stamp = pd.Timestamp(now)
+    stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+    today = stamp.normalize().tz_localize(None)
     if "/" in symbol:
         previous: date = (today - pd.Timedelta(days=1)).date()
         return previous
+    cal = exchange()
     found = expected_sessions(symbol, (today - pd.Timedelta(days=10)).date(), today.date())
-    finished: list[date] = [s.date() for s in found if s < today]
+    finished: list[date] = [s.date() for s in found if cal.session_close(s) <= stamp]
     return finished[-1] if finished else None
 
 

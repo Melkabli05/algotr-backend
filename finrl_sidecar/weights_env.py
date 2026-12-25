@@ -135,7 +135,8 @@ class WeightsEnv(gym.Env):
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         target = softmax(SCALE * np.asarray(action, dtype=float))
-        turnover = float(np.abs(target - self.held).sum())
+        # Exclude the cash leg: moving between cash and an asset only trades the asset once.
+        turnover = float(np.abs(target[:-1] - self.held[:-1]).sum())
         moves = self.returns[self.day + 1]
         net = float(target[:-1] @ moves) - self.cost * turnover
         grown = target * np.append(1 + moves, 1.0)

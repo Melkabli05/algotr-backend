@@ -43,11 +43,25 @@ def volatility_scale(
     target_vol: float,
     periods_per_year: int,
     window: int = VOLATILITY_WINDOW,
+    portfolio_weights: pd.DataFrame | None = None,
 ) -> pd.Series:
-    """Exposure that targets `target_vol` for an equal-weight basket, capped at 1: no leverage."""
-    basket = closes.pct_change().mean(axis=1)
+    """Exposure targeting `target_vol`, capped at 1 (no leverage).
+
+    Uses actual `portfolio_weights` returns when provided so concentrated or rotated strategies
+    are sized by their own realized volatility rather than an equal-weight universe basket. Zero
+    or non-finite realized volatility scales exposure to 0.0 instead of 1.0.
+    """
+    returns = closes.pct_change()
+    if portfolio_weights is not None:
+        aligned = portfolio_weights.reindex(index=returns.index, columns=returns.columns).fillna(
+            0.0
+        )
+        # Use lagged weights (known before day t's return) to avoid look-ahead bias.
+        basket = (aligned.shift(1).fillna(0.0) * returns).sum(axis=1)
+    else:
+        basket = returns.mean(axis=1)
     realized = basket.rolling(window).std() * np.sqrt(periods_per_year)
-    return (target_vol / realized).clip(upper=1.0).fillna(0.0)
+    return (target_vol / realized).clip(lower=0.0, upper=1.0).fillna(0.0)
 
 
 def momentum_selection(closes: pd.DataFrame, window: int, top_n: int) -> pd.DataFrame:
@@ -58,12 +72,17 @@ def momentum_selection(closes: pd.DataFrame, window: int, top_n: int) -> pd.Data
 
 
 def no_trade_band(aim: pd.DataFrame, width: float) -> pd.DataFrame:
-    """Hold each weight until the aim has moved more than `width` away from it, then move to it."""
+    """Hold each weight until the aim moves more than `width` away, preserving sum <= 1."""
     targets = aim.to_numpy()
     held = np.zeros(targets.shape)
     current = np.zeros(targets.shape[1])
     for index, row in enumerate(targets):
-        current = np.where(np.abs(row - current) > width, row, current)
+        updated = np.where(np.abs(row - current) > width, row, current)
+        total = float(updated.sum())
+        if total > 1.0:
+            # Project back onto the long-only cash-only simplex (no implicit margin/leverage).
+            updated = updated / total
+        current = updated
         held[index] = current
     return pd.DataFrame(held, index=aim.index, columns=aim.columns)
 
@@ -92,7 +111,13 @@ def weights(closes: pd.DataFrame, spec: StrategySpec) -> pd.DataFrame:
     """
     raw = raw_weights(closes, spec)
     if spec.target_vol is not None:
-        scale = volatility_scale(closes, spec.target_vol, spec.periods_per_year, spec.vol_window)
+        scale = volatility_scale(
+            closes,
+            spec.target_vol,
+            spec.periods_per_year,
+            spec.vol_window,
+            portfolio_weights=raw,
+        )
         raw = raw.mul(scale, axis=0)
     if spec.trade_rate < 1.0:
         raw = partial_adjustment(raw, spec.trade_rate)

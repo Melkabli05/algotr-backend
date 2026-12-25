@@ -230,15 +230,15 @@ class SentimentStore:
             )
 
     def calibrate(self, now: datetime, model: str = MODEL) -> float | None:
-        """The gate's threshold: the spread below which OPEN_RATE of all measured headlines
-        fall, so the gate opens for about a third of them (Ngo et al., UG-CPPO)."""
+        """The gate's threshold: the spread below which OPEN_RATE of past measured headlines
+        (processed <= now) fall, avoiding look-ahead threshold leakage into historical tests."""
         with closing(self.connect()) as connection, connection:
             values = [
                 row[0]
                 for row in connection.execute(
                     "SELECT uncertainty FROM sentiment_cache "
-                    "WHERE model = ? AND uncertainty IS NOT NULL",
-                    (model,),
+                    "WHERE model = ? AND uncertainty IS NOT NULL AND processed <= ?",
+                    (model, now.isoformat()),
                 )
             ]
             if len(values) < MIN_GATE_SAMPLE:

@@ -162,15 +162,20 @@ def evaluate_family(
     prior_trials: int,
     opens: pd.DataFrame | None = None,
     seed: int = SEED,
+    benchmark: pd.Series | None = None,
 ) -> FamilyResult:
-    """Judge every variant together, so the luck of picking the best one is accounted for."""
+    """Judge every variant together against `benchmark` (or 0% cash when omitted)."""
     returns = family_returns(closes, candidates, opens)
     if len(returns) < MIN_DAYS:
         raise ValueError(f"Only {len(returns)} common trading days; need {MIN_DAYS}")
     periods = candidates[0].spec.periods_per_year
     cumulative = max(len(candidates), prior_trials)
-    cash = pd.Series(0.0, index=returns.index)
-    beating_cash = set(superior_models(-cash, -returns, seed))
+    hurdle = (
+        pd.Series(0.0, index=returns.index)
+        if benchmark is None
+        else benchmark.reindex(returns.index).fillna(0.0)
+    )
+    beating_cash = set(superior_models(-hurdle, -returns, seed))
     spread = float(np.std(validation.sharpe_of(returns.to_numpy()), ddof=1))
     rows = []
     for candidate in candidates:
@@ -200,7 +205,7 @@ def evaluate_family(
         end=returns.index[-1].isoformat(),
         trials=len(candidates),
         cumulative_trials=cumulative,
-        reality_check_p=reality_check_p(-cash, -returns, seed),
+        reality_check_p=reality_check_p(-hurdle, -returns, seed),
         probability_of_overfitting=validation.probability_of_overfitting(returns),
         candidates=rows,
         candidate_hashes=[c.config_hash for c in candidates],

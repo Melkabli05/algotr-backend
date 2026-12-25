@@ -106,16 +106,21 @@ class RuleStrategy(Strategy):
         )
 
     def validated(self, closes: pd.DataFrame) -> pd.DataFrame:
-        """The closes with every flagged bar treated as missing, and what was found recorded."""
+        """Record every quality finding, while preserving genuine extreme moves in live trading.
+
+        Only impossible prices (non-positive or non-finite) are masked and forward-filled; spike
+        findings are recorded for operator alerting and secondary-source verification so real
+        market crashes are never silently erased.
+        """
         now = self.clock.utc_now()
-        flags, found = {}, []
+        found = []
         for symbol in closes.columns:
-            marked, findings = data_quality.validate(closes[symbol], str(symbol), now)
-            flags[str(symbol)] = marked
+            _, findings = data_quality.validate(closes[symbol], str(symbol), now)
             found.extend(findings)
         if found and self.quality is not None:
             self.quality(found)
-        return data_quality.mask(closes, flags).ffill().dropna()
+        finite = closes.where(np.isfinite(closes) & (closes > 0))
+        return finite.ffill().dropna()
 
     def from_features(self, closes: pd.DataFrame) -> pd.Series | None:
         """The momentum rule's choice from the online store's momentum, never recomputed here.

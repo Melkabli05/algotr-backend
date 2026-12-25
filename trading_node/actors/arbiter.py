@@ -238,6 +238,20 @@ class PortfolioArbiter(DataActor):
         with self.engine.begin() as connection:
             command_id = None
             if trades:
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+                reserved = sum(
+                    float(cmd.payload.get("qty") or 0.0)
+                    * float(
+                        cmd.payload.get("limit_price")
+                        or prices.get(str(cmd.payload.get("symbol", "")), 0.0)
+                    )
+                    for cmd in pending
+                )
+                if reserved > 0.0:
+                    result.notes.append(
+                        f"Reserved ${reserved:,.2f} for {len(pending)} pending buy command(s)"
+                    )
                 expires = datetime.now(UTC) + EXPIRES
                 payload = {
                     "orders": result.orders,

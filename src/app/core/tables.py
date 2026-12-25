@@ -148,6 +148,39 @@ compliance = sa.Table(
     schema=PLATFORM,
 )
 
+COMPLIANCE_STATUSES = (
+    "compliant",
+    "watch",
+    "breached_freeze_buys",
+    "liquidation_window",
+    "exited",
+)
+
+compliance_verdicts = sa.Table(
+    "compliance_verdicts",
+    metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=True),
+    sa.Column("symbol", sa.String(32), nullable=False),
+    sa.Column("standard", sa.String(32), nullable=False),
+    sa.Column("as_of", sa.Date, nullable=False),
+    sa.Column(
+        "recorded_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.Column("status", sa.String(32), nullable=False),
+    sa.Column("allowed", sa.Boolean, nullable=False),
+    sa.Column("business_passed", sa.Boolean, nullable=False),
+    sa.Column("debt_ratio", sa.Float),
+    sa.Column("cash_ratio", sa.Float),
+    sa.Column("receivables_ratio", sa.Float),
+    sa.Column("impure_income_ratio", sa.Float),
+    sa.Column("min_headroom", sa.Float),
+    sa.Column("source", sa.String(64), nullable=False),
+    sa.Column("rationale", sa.Text, nullable=False),
+    sa.CheckConstraint(f"status in {COMPLIANCE_STATUSES}", name="compliance_verdict_status"),
+    sa.Index("compliance_verdicts_pit_idx", "symbol", "standard", "as_of", "recorded_at"),
+    schema=PLATFORM,
+)
+
 STAGES = ("research", "validated", "shadow", "canary", "live", "retired")
 DEFINITION_SOURCES = ("template", "user", "import")
 

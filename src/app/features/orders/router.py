@@ -355,29 +355,57 @@ def create_iceberg(
     stocks: StockData,
     crypto: CryptoData,
     feed: Feed,
-    desk: Icebergs,
     checks: Gate,
     log: Trail,
     iceberg: IcebergRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> Iceberg:
-    """Show part of a larger limit order and place the next part as each one fills."""
+    """Queue an iceberg order on the trading node's native execution algorithm."""
+    cleaned_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+    payload = {
+        "symbol": iceberg.symbol,
+        "side": iceberg.side,
+        "type": "limit",
+        "qty": iceberg.qty,
+        "limit_price": iceberg.limit_price,
+        "time_in_force": iceberg.time_in_force,
+        "algo": {"name": "iceberg", "display_qty": iceberg.display_qty},
+    }
 
     def start() -> Iceberg:
         snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
-        checks.bind(snapshot)
-        checks.check(iceberg.symbol, iceberg.side, iceberg.qty, iceberg.limit_price)
-        risk.check_cash(
-            trading,
-            stocks,
-            crypto,
-            feed=feed,
+        with transaction() as connection:
+            pending: list[commands.Command] = []
+            if iceberg.side == "buy":
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+            checks.bind(snapshot, pending)
+            checks.check(iceberg.symbol, iceberg.side, iceberg.qty, iceberg.limit_price)
+            risk.check_cash(
+                trading,
+                stocks,
+                crypto,
+                feed=feed,
+                symbol=iceberg.symbol,
+                side=iceberg.side,
+                qty=iceberg.qty,
+                price=iceberg.limit_price,
+                snapshot=snapshot,
+                pending_buys=pending,
+            )
+            placed = service.place(connection, payload, idempotency_key=cleaned_key)
+        return Iceberg(
+            id=placed.client_order_id,
+            created=placed.created_at,
             symbol=iceberg.symbol,
             side=iceberg.side,
             qty=iceberg.qty,
-            price=iceberg.limit_price,
-            snapshot=snapshot,
+            display_qty=iceberg.display_qty,
+            limit_price=iceberg.limit_price,
+            time_in_force=iceberg.time_in_force,
+            status="working",
+            detail=placed.note,
         )
-        return desk.place(iceberg)
 
     try:
         return trail.audited(
@@ -387,7 +415,7 @@ def create_iceberg(
             start,
             lambda placed: {"id": placed.id, "status": placed.status},
         )
-    except risk.RiskRefusedError as exc:
+    except (risk.RiskRefusedError, service.UnsupportedOrderError) as exc:
         raise refuse(exc) from exc
 
 
@@ -429,25 +457,65 @@ def create_algo(
     checks: Gate,
     log: Trail,
     order: AlgoRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> Algo:
-    """Run an order as slices over a time; every attempt goes to the audit log."""
+    """Queue a scheduled TWAP/VWAP/shortfall order on the trading node's native executor."""
+    cleaned_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
 
     def start() -> Algo:
+        plan = algos.plan(order)
+        payload = {
+            "symbol": order.symbol,
+            "side": order.side,
+            "type": "limit" if order.limit_price else "market",
+            "qty": order.qty,
+            "limit_price": order.limit_price,
+            "time_in_force": "ioc",
+            "algo": {
+                "name": order.algo,
+                "intervals": [(span.start.isoformat(), span.weight) for span in plan.intervals],
+                "end": plan.end.isoformat(),
+                "tilt": order.tilt,
+            },
+        }
         snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
-        checks.bind(snapshot)
-        checks.check(order.symbol, order.side, order.qty, order.limit_price)
-        risk.check_cash(
-            trading,
-            stocks,
-            crypto,
-            feed=feed,
+        with transaction() as connection:
+            pending: list[commands.Command] = []
+            if order.side == "buy":
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+            checks.bind(snapshot, pending)
+            checks.check(order.symbol, order.side, order.qty, order.limit_price)
+            risk.check_cash(
+                trading,
+                stocks,
+                crypto,
+                feed=feed,
+                symbol=order.symbol,
+                side=order.side,
+                qty=order.qty,
+                price=order.limit_price,
+                snapshot=snapshot,
+                pending_buys=pending,
+            )
+            placed = service.place(connection, payload, idempotency_key=cleaned_key)
+        return Algo(
+            id=placed.client_order_id,
+            created=placed.created_at,
             symbol=order.symbol,
             side=order.side,
             qty=order.qty,
-            price=order.limit_price,
-            snapshot=snapshot,
+            algo=order.algo,
+            duration=order.duration,
+            limit_price=order.limit_price,
+            tilt=order.tilt,
+            arrival_price=plan.arrival_price,
+            start=plan.start,
+            end=plan.end,
+            intervals=plan.intervals,
+            status="working",
+            detail=placed.note,
         )
-        return algos.place(order)
 
     try:
         return trail.audited(
@@ -457,7 +525,7 @@ def create_algo(
             start,
             lambda placed: {"id": placed.id, "status": placed.status},
         )
-    except (risk.RiskRefusedError, service.AlgoRefusedError) as exc:
+    except (risk.RiskRefusedError, service.AlgoRefusedError, service.UnsupportedOrderError) as exc:
         raise refuse(exc) from exc
 
 

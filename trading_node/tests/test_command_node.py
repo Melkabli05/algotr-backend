@@ -133,6 +133,7 @@ def test_a_rebalance_sells_first_then_buys_and_reports_each_leg(
     database: sa.engine.Engine,
 ) -> None:
     allow(database, "SPUS")
+    allow(database, "BTC/USD")
     orders = [
         {"symbol": "SPUS", "side": "buy", "qty": 100},
         {"symbol": "BTC/USD", "side": "buy", "qty": 0.5},

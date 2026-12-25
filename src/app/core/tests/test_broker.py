@@ -57,3 +57,32 @@ def test_every_request_gets_a_timeout_unless_the_caller_set_one(
     adapter.send(PreparedRequest())
     adapter.send(PreparedRequest(), timeout=5)
     assert seen == [broker.DATA_TIMEOUT, 5]
+
+
+def test_static_mode_check_refuses_mismatched_paper_flag_or_key_prefix() -> None:
+    mismatch = Settings(
+        alpaca_api_key="PK123",
+        alpaca_api_secret="secret",
+        alpaca_paper=False,
+        alpaca_trading_mode="paper",
+    )
+    with pytest.raises(RuntimeError, match="disagrees"):
+        broker.check_static_mode(mismatch)
+
+    live_key_in_paper = Settings(
+        alpaca_api_key="AK123",
+        alpaca_api_secret="secret",
+        alpaca_paper=True,
+        alpaca_trading_mode="paper",
+    )
+    with pytest.raises(RuntimeError, match="live API key"):
+        broker.check_static_mode(live_key_in_paper)
+
+    paper_key_in_live = Settings(
+        alpaca_api_key="PK123",
+        alpaca_api_secret="secret",
+        alpaca_paper=False,
+        alpaca_trading_mode="live",
+    )
+    with pytest.raises(RuntimeError, match="paper API key"):
+        broker.check_static_mode(paper_key_in_live)

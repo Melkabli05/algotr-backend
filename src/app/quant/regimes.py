@@ -1,9 +1,14 @@
+import logging
 import warnings
 from dataclasses import dataclass
+from threading import Lock
 
 import numpy as np
 import pandas as pd
 from statsmodels.tsa.regime_switching.markov_regression import MarkovRegression
+
+logger = logging.getLogger(__name__)
+_RNG_LOCK = Lock()
 
 STATES = 3
 SEARCHES = 10
@@ -55,10 +60,18 @@ def label_states(means: np.ndarray, variances: np.ndarray) -> list[str]:
 def fit(closes: pd.Series) -> Regimes:
     returns = closes.dropna().pct_change().dropna() * 100
     model = MarkovRegression(returns.to_numpy(), k_regimes=STATES, switching_variance=True)
-    np.random.seed(SEED)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        result = model.fit(search_reps=SEARCHES, disp=False)
+    with _RNG_LOCK:
+        saved_state = np.random.get_state()
+        try:
+            np.random.seed(SEED)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = model.fit(search_reps=SEARCHES, disp=False)
+        finally:
+            np.random.set_state(saved_state)
+    mle_retvals = getattr(result, "mle_retvals", None)
+    if isinstance(mle_retvals, dict) and not mle_retvals.get("converged", True):
+        logger.warning("MarkovRegression did not converge cleanly: %s", mle_retvals)
     names = list(model.param_names)
     params = np.asarray(result.params)
     means = np.array([params[names.index(f"const[{state}]")] for state in range(STATES)])
@@ -71,7 +84,7 @@ def fit(closes: pd.Series) -> Regimes:
         State(
             label=labels[index],
             mean=float(means[index]) / 100,
-            volatility=float(np.sqrt(variances[index])) / 100,
+            volatility=float(np.sqrt(max(float(variances[index]), 0.0))) / 100,
             stay=float(stays[index]),
         )
         for index in range(STATES)

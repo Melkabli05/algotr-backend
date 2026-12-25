@@ -24,17 +24,35 @@ def scores(means: Sequence[float], counts: Sequence[int]) -> list[float]:
     ]
 
 
-def allocate(
-    rewards: Sequence[Sequence[float]], floor: float = FLOOR, temperature: float = TEMPERATURE
-) -> list[float]:
-    """Each arm's weight from the rewards it has earned: softmax of its UCB1 score over a floor.
+def discounted_mean(values: Sequence[float], decay: float = 0.85) -> float:
+    """Exponentially weighted mean giving recent rounds more influence (non-stationary)."""
+    arr = np.asarray(values, dtype=float)
+    powers = np.arange(len(arr) - 1, -1, -1, dtype=float)
+    weights = decay**powers
+    return float(np.dot(weights, arr) / weights.sum())
 
-    Until every arm has a round they share equally; after that every arm keeps at least `floor`.
+
+def allocate(
+    rewards: Sequence[Sequence[float]],
+    floor: float = FLOOR,
+    temperature: float = TEMPERATURE,
+    decay: float = 0.85,
+) -> list[float]:
+    """Each arm's weight from its rewards: softmax over a floor.
+
+    When every arm has the same number of observations (full-information monthly feedback),
+    UCB1's exploration term is identical across arms and cancels under shift-invariant softmax;
+    use exponentially weighted means instead to adapt to regime changes. When pull counts differ,
+    fall back to UCB1 scores. Until every arm has a round they share equally.
     """
     arms = len(rewards)
     if not all(rewards):
         return [1 / arms] * arms
-    ranked = scores([float(np.mean(each)) for each in rewards], [len(each) for each in rewards])
+    counts = [len(each) for each in rewards]
+    if len(set(counts)) == 1:
+        ranked = [discounted_mean(each, decay) for each in rewards]
+    else:
+        ranked = scores([float(np.mean(each)) for each in rewards], counts)
     shifted = np.exp((np.array(ranked) - max(ranked)) / temperature)
     mix: list[float] = (floor + (1 - arms * floor) * shifted / shifted.sum()).tolist()
     return mix
@@ -49,11 +67,17 @@ class Replay:
         self.latest = latest
 
 
-def replay(agents: pd.DataFrame, floor: float = FLOOR, temperature: float = TEMPERATURE) -> Replay:
-    """Run UCB1 over the agents' daily returns, a round a month, using only the months before.
+def replay(
+    agents: pd.DataFrame,
+    floor: float = FLOOR,
+    temperature: float = TEMPERATURE,
+    *,
+    risk_adjusted: bool = False,
+) -> Replay:
+    """Run adaptive expert weighting over agents' daily returns, a round a month, strictly causal.
 
     The weights of a month come from the rewards of the months before it; at its end each agent's
-    return for the month becomes one more reward. Daily returns blend the agents' by those weights.
+    return (or volatility-normalized return when `risk_adjusted=True`) becomes one more reward.
     """
     rewards: dict[str, list[float]] = {name: [] for name in agents}
     monthly: list[float] = []
@@ -64,10 +88,15 @@ def replay(agents: pd.DataFrame, floor: float = FLOOR, temperature: float = TEMP
         chosen[month] = mix
         parts.append(block @ np.array(mix))
         earned = (1 + block).prod() - 1
-        monthly += earned.tolist()
+        if risk_adjusted:
+            vols = block.std(ddof=1).clip(lower=1e-4) * np.sqrt(max(len(block), 1))
+            scores_month = earned / vols
+        else:
+            scores_month = earned
+        monthly += scores_month.tolist()
         spread = float(np.std(monthly)) if len(monthly) >= MIN_ROUNDS else FIRST_SPREAD
         for name in agents:
-            rewards[name].append(reward(float(earned[name]), max(spread, 1e-4)))
+            rewards[name].append(reward(float(scores_month[name]), max(spread, 1e-4)))
     latest = allocate([rewards[name] for name in agents], floor, temperature)
     return Replay(
         pd.concat(parts) if parts else pd.Series(dtype=float),

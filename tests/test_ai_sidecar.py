@@ -56,7 +56,7 @@ def recomputed(found: dict[str, Any], moves: pd.DataFrame, held: np.ndarray) -> 
     for day, chosen in zip(found["dates"], found.get("applied") or found["weights"], strict=True):
         weights = np.asarray(chosen)
         gross = float(weights[:-1] @ moves.loc[day, found["assets"]].to_numpy())
-        nets.append(gross - COST * float(np.abs(weights - held).sum()))
+        nets.append(gross - COST * float(np.abs(weights[:-1] - held[:-1]).sum()))
         grown = weights * np.append(1 + moves.loc[day, found["assets"]].to_numpy(), 1.0)
         held = grown / grown.sum()
     return nets

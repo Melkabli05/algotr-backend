@@ -1,9 +1,15 @@
 """Synthetic fixtures verify mechanics only; no historical performance is asserted."""
 
+import json
+from datetime import date
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from app import jobs
+from app.features.systematic.challengers import Config
 from app.features.systematic.research_panel import build_panel
 from app.quant.research_allocation import optimize
 
@@ -117,3 +123,43 @@ def test_allocator_cash_caps_and_forced_exit() -> None:
     assert result.weights.sum() + result.cash + result.estimated_cost == pytest.approx(1)
     with pytest.raises(ValueError, match="Infeasible"):
         optimize(*args, max_turnover=0.1, min_cash=0.3, cost_bps=10, risk_aversion=1)
+
+
+def test_generated_manifest_detects_tampering(tmp_path: Path) -> None:
+    bars, membership = input_frames()
+    panel = build_panel(
+        bars, membership, benchmark="market", horizon=5, provenance="synthetic fixture"
+    )
+    path = tmp_path / "panel.csv"
+    cfg = Config(model="elastic-net", since=date(2024, 3, 1), provenance="synthetic fixture")
+    panel.frame.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="manifest is required"):
+        jobs.verify_panel_manifest(path, cfg, required=True)
+    path.with_suffix(".json").write_text(json.dumps(panel.manifest))
+    jobs.verify_panel_manifest(path, cfg, required=True)
+    path.write_text(path.read_text() + "\n")
+    with pytest.raises(ValueError, match="manifest mismatch"):
+        jobs.verify_panel_manifest(path, cfg, required=True)
+
+
+def test_fundamental_ttl_uses_observation_not_late_ingestion() -> None:
+    bars, membership = input_frames()
+    facts = pd.DataFrame(
+        [
+            {
+                "security_id": "asset",
+                "available_at": "2024-02-01T00:00:00Z",
+                "observation_date": "2020-01-01",
+                "feature_fund_quality": 2.0,
+            }
+        ]
+    )
+    panel = build_panel(
+        bars,
+        membership,
+        benchmark="market",
+        horizon=5,
+        provenance="test",
+        fundamentals=facts,
+    )
+    assert pd.isna(panel.frame.iloc[0]["feature_fund_quality"])

@@ -18,7 +18,21 @@ Provide licensed vendor exports with the following contracts:
 - Optional fundamentals: `security_id,available_at,feature_fund_*`. Supply each vintage's
   snapshot, including revisions at their actual availability, not latest restatements.
   The default TTL is 450 calendar days. Existing SEC ingestion can supply historical
-  fact snapshots after stable identifier mapping; automatic export is not yet implemented.
+  fact snapshots after a verified stable identifier mapping, using the read-only export:
+
+  ```sh
+  python -m app.jobs ai-export-quality --mapping security-crosswalk.csv \
+    --availability filing --provenance 'verified ticker/company identifier crosswalk' \
+    --results research-results
+  ```
+
+  The crosswalk has `symbol,security_id`, one-to-one for the entire study period.
+  Do not map ambiguous or recycled tickers. The default `ingested` availability
+  reconstructs when ALGOTr actually held the snapshot; explicit `filing` mode is a
+  retrospective disclosure reconstruction, not proof that the production system had
+  the fact then. The export includes source key, observation and ingestion timestamps;
+  TTL also respects the original observation date. It cannot verify the vendor's
+  stable-ID crosswalk or the completeness of its filings.
 
 Use explicit timezone offsets throughout. The decision must be after benchmark close
 availability and before the following session open. A label is the security's next-session
@@ -43,6 +57,12 @@ schema version, horizon, provenance and row count. When supplied, the manifest i
 checked against the exact CSV bytes and challenger configuration. Panel challengers
 now report matched momentum rank-IC comparison where the 21-session return is available.
 These are prediction metrics, not tradable portfolio returns.
+
+For an automated like-for-like report, substitute `ai-benchmark` for
+`ai-challenger elastic-net` with the same arguments. The suite requires the
+materialized manifest, runs all five tabular candidates on the same panel and
+walk-forward configuration, audits each attempt, and preserves individual failures.
+It never selects or promotes a model; the existing independent gates remain unchanged.
 
 ## Constrained research allocation
 

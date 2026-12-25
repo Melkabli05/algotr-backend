@@ -92,6 +92,15 @@ def build_panel(
         hashes["fundamentals"] = _hash(fundamentals)
         fundamentals = _timestamps(fundamentals, ("available_at",))
         _unique(fundamentals, ["security_id", "available_at"])
+        if "observation_date" in fundamentals:
+            fundamentals["observation_date"] = pd.to_datetime(
+                fundamentals["observation_date"], utc=True, format="mixed", errors="raise"
+            )
+            if (
+                fundamentals["observation_date"].isna().any()
+                or (fundamentals["observation_date"] > fundamentals["available_at"]).any()
+            ):
+                raise ValueError("Invalid fundamental observation dates")
         feature_names = sorted(c for c in fundamentals if c.startswith("feature_fund_"))
         if not feature_names:
             raise ValueError("Fundamentals need feature_fund_ columns")
@@ -167,7 +176,10 @@ def build_panel(
                 if not facts.empty and facts.index[-1] >= decision - pd.Timedelta(
                     days=fundamental_ttl_days
                 ):
-                    row.update(facts.iloc[-1][feature_names].to_dict())
+                    last = facts.iloc[-1]
+                    observed = last.get("observation_date", facts.index[-1])
+                    if observed >= decision - pd.Timedelta(days=fundamental_ttl_days):
+                        row.update(last[feature_names].to_dict())
             rows.append(row)
     if not rows:
         raise ValueError("Blocked by data: no historically eligible rows")

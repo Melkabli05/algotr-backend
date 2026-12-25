@@ -24,7 +24,13 @@ from app.features.scanner.news import NewsFeed, NewsRepository, NewsStore
 from app.features.scanner.pg_stores import PostgresNewsRepository, PostgresSentimentStore
 from app.features.scanner.sentiment import Scorer, assert_pinned_finbert_license
 from app.features.scanner.service import ROOT, Scanner
-from app.features.systematic import agent_lab, challengers, research, research_panel
+from app.features.systematic import (
+    agent_lab,
+    challengers,
+    research,
+    research_export,
+    research_panel,
+)
 from app.features.systematic.catalog import STRATEGIES
 from app.quant import history
 
@@ -107,23 +113,66 @@ def evaluate() -> dict[str, bool]:
     return {group.name: group.verdict.eligible for group in outcome.groups}
 
 
+def verify_panel_manifest(path: Path, config: challengers.Config, *, required: bool) -> None:
+    manifest_path = path.with_suffix(".json")
+    if config.task() != "challenger_panel":
+        return
+    if not manifest_path.is_file():
+        if required:
+            raise ValueError("Blocked by data: generated research panel manifest is required")
+        return
+    manifest = json.loads(manifest_path.read_text())
+    if (
+        manifest.get("schema_version") != 1
+        or manifest.get("trading_eligible") is not False
+        or manifest.get("panel_sha256") != hashlib.sha256(path.read_bytes()).hexdigest()
+        or manifest.get("horizon_sessions") != config.horizon
+        or manifest.get("provenance") != config.provenance
+    ):
+        raise ValueError("Research panel manifest mismatch")
+
+
+def evaluate_benchmark(args: argparse.Namespace) -> Path:
+    config = challengers.Config(
+        model="elastic-net",
+        since=args.since,
+        provenance=args.provenance,
+        seed=args.seed,
+        lookback_days=args.lookback_days,
+        embargo_days=args.embargo_days,
+        horizon=args.horizon,
+    )
+    verify_panel_manifest(args.input, config, required=True)
+    backend = get_settings().state_backend
+    log_store = audit.audit_log(backend, db_engine() if backend == "postgres" else None)
+    outcomes = challengers.benchmark_panel(config, pd.read_csv(args.input), log_store)
+    results: Path = args.results
+    results.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    path = results / f"ai-benchmark-{stamp}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "trading_eligible": False,
+                "panel_sha256": hashlib.sha256(args.input.read_bytes()).hexdigest(),
+                "config": config.model_dump(mode="json", exclude={"model"}),
+                "outcomes": {
+                    name: result.model_dump(mode="json") for name, result in outcomes.items()
+                },
+            },
+            indent=2,
+        )
+    )
+    return path
+
+
 def evaluate_challenger(args: argparse.Namespace) -> Path:
     config = challengers.Config.model_validate(
         {key: value for key, value in vars(args).items() if key in challengers.Config.model_fields}
     )
     backend = get_settings().state_backend
     log_store = audit.audit_log(backend, db_engine() if backend == "postgres" else None)
-    manifest_path = args.input.with_suffix(".json")
-    if manifest_path.is_file() and config.task() == "challenger_panel":
-        manifest = json.loads(manifest_path.read_text())
-        if (
-            manifest.get("schema_version") != 1
-            or manifest.get("trading_eligible") is not False
-            or manifest.get("panel_sha256") != hashlib.sha256(args.input.read_bytes()).hexdigest()
-            or manifest.get("horizon_sessions") != config.horizon
-            or manifest.get("provenance") != config.provenance
-        ):
-            raise ValueError("Research panel manifest mismatch")
+    verify_panel_manifest(args.input, config, required=False)
     outcome = challengers.evaluate(config, pd.read_csv(args.input), log_store)
     if outcome.status != "ok":
         raise RuntimeError(outcome.error or "AI challenger evaluation failed")
@@ -132,6 +181,34 @@ def evaluate_challenger(args: argparse.Namespace) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = results / f"ai-{config.model}-{stamp}.json"
     path.write_text(outcome.model_dump_json(indent=2))
+    return path
+
+
+def export_quality(args: argparse.Namespace) -> Path:
+    # SELECT only. The user-supplied crosswalk is required, never inferred from today's lists.
+    with db_engine().connect() as connection:
+        frame = research_export.export_quality(
+            connection, pd.read_csv(args.mapping, dtype=str), availability=args.availability
+        )
+    results: Path = args.results
+    results.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    path = results / f"quality-vintages-{stamp}.csv"
+    frame.to_csv(path, index=False)
+    path.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "source": "platform.research_data:sec_edgar:quality_snapshot",
+                "availability": args.availability,
+                "provenance": args.provenance,
+                "mapping_sha256": hashlib.sha256(args.mapping.read_bytes()).hexdigest(),
+                "output_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "rows": len(frame),
+                "trading_eligible": False,
+            },
+            indent=2,
+        )
+    )
     return path
 
 
@@ -210,6 +287,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     challenger.add_argument("--cost-bps", type=float, default=5)
     challenger.add_argument("--timesteps", type=int, default=30000)
     challenger.add_argument("--training-data-license")
+    benchmark = commands.add_parser("ai-benchmark", help="Audit all tabular challengers offline")
+    benchmark.add_argument("--input", type=Path, required=True)
+    benchmark.add_argument("--since", type=date.fromisoformat, required=True)
+    benchmark.add_argument("--provenance", required=True)
+    benchmark.add_argument("--results", type=Path, default=RESULTS)
+    benchmark.add_argument("--seed", type=int, default=1)
+    benchmark.add_argument("--lookback-days", type=int, default=1095)
+    benchmark.add_argument("--embargo-days", type=int, default=5)
+    benchmark.add_argument("--horizon", type=int, choices=(1, 5, 21), default=5)
+    quality = commands.add_parser("ai-export-quality", help="Export mapped SEC quality vintages")
+    quality.add_argument("--mapping", type=Path, required=True)
+    quality.add_argument("--availability", choices=("ingested", "filing"), default="ingested")
+    quality.add_argument("--provenance", required=True)
+    quality.add_argument("--results", type=Path, default=RESULTS)
     panel = commands.add_parser("ai-panel", help="Build a point-in-time research panel")
     panel.add_argument("--bars", type=Path, required=True)
     panel.add_argument("--membership", type=Path, required=True)
@@ -233,6 +324,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.info(json.dumps({"eligible": evaluate()}))
     elif args.command == "ai-challenger":
         logger.info(json.dumps({"result": str(evaluate_challenger(args))}))
+    elif args.command == "ai-benchmark":
+        logger.info(json.dumps({"result": str(evaluate_benchmark(args))}))
+    elif args.command == "ai-export-quality":
+        logger.info(json.dumps({"result": str(export_quality(args))}))
     elif args.command == "ai-panel":
         logger.info(json.dumps({"result": str(materialize_panel(args))}))
     elif args.command == "sentiment-uncertainty":

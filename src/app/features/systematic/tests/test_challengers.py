@@ -88,3 +88,28 @@ def test_pretrained_cutoff_and_hash_are_mandatory(tmp_path: Path) -> None:
     (model / "model.safetensors").write_bytes(b"tampered")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         challengers.evaluate(valid, pd.DataFrame({"a": [1]}), audit.AuditLog(tmp_path / "log"))
+
+
+def test_suite_audits_all_models_without_promoting(tmp_path: Path) -> None:
+    log = audit.AuditLog(tmp_path / "audit.jsonl")
+
+    def run(
+        task: str, params: dict[str, Any], data: dict[str, pd.DataFrame], timeout: float
+    ) -> sidecar.JobResult:
+        assert task == "challenger_panel"
+        if params["model"] == "catboost":
+            return sidecar.JobResult(
+                task=task, status="error", seconds=1, error="Blocked by data: test fixture"
+            )
+        return sidecar.JobResult(
+            task=task, status="ok", seconds=1, data={"trading_eligible": False}
+        )
+
+    results = challengers.benchmark_panel(config(), pd.DataFrame({"a": [1]}), log, run)
+    assert set(results) == set(challengers.PANEL_MODELS)
+    assert results["catboost"].status == "error"
+    assert len(log.entries()) == 2 * len(results)
+    assert len({item.payload["data_hash"] for item in log.entries()}) == 1
+    assert finrl_lab.known_trials(log, []) == len(results)
+    assert all(not status.trading_eligible for status in challengers.catalogue(log))
+    assert log.verify().valid

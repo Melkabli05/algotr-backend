@@ -39,6 +39,13 @@ MODELS: dict[str, str] = {
     "recurrent-ppo": "Recurrent long-only portfolio policy",
     "fixed-share": "Full-information online ensemble comparison",
 }
+PANEL_MODELS: tuple[Model, ...] = (
+    "elastic-net",
+    "lightgbm",
+    "lightgbm-quantiles",
+    "lambdamart",
+    "catboost",
+)
 ARTIFACT_RELEASES = {
     "chronos-3-mini": date(2026, 12, 6),
     "chronos-3-small": date(2026, 12, 6),
@@ -196,3 +203,22 @@ def evaluate(
         },
     )
     return outcome
+
+
+def benchmark_panel(
+    config: Config,
+    frame: pd.DataFrame,
+    log: audit.AuditStore,
+    run: RunJob = sidecar.run_job,
+) -> dict[str, sidecar.JobResult]:
+    """Run all tabular challengers on one immutable panel and fold configuration.
+
+    Every candidate gets its own audited attempt/result, including failures. This does
+    not choose a winner, register a production model, or alter the independent gates.
+    """
+    if config.model not in PANEL_MODELS:
+        raise ValueError("Benchmark requires a tabular challenger configuration")
+    return {
+        model: evaluate(config.model_copy(update={"model": model}), frame, log, run)
+        for model in PANEL_MODELS
+    }

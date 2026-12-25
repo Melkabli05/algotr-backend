@@ -614,6 +614,55 @@ news_article_symbols = sa.Table(
     schema=PLATFORM,
 )
 
+news_tracked = sa.Table(
+    "news_tracked",
+    metadata,
+    sa.Column("symbol", sa.String(32), primary_key=True),
+    sa.Column("since", sa.DateTime(timezone=True), nullable=False),
+    schema=PLATFORM,
+)
+
+news_sentiment_cache = sa.Table(
+    "news_sentiment_cache",
+    metadata,
+    sa.Column("text_hash", sa.String(64), primary_key=True),
+    sa.Column("model", sa.String(128), primary_key=True),
+    sa.Column("score", sa.Float, nullable=False),
+    sa.Column("risk", sa.Integer, nullable=False),
+    sa.Column("confidence", sa.Float, nullable=False),
+    sa.Column("positive", sa.Float, nullable=False),
+    sa.Column("negative", sa.Float, nullable=False),
+    sa.Column("neutral", sa.Float, nullable=False),
+    sa.Column("fallback", sa.Boolean, nullable=False),
+    sa.Column("processed", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("uncertainty", sa.Float),
+    schema=PLATFORM,
+)
+
+article_sentiment = sa.Table(
+    "article_sentiment",
+    metadata,
+    sa.Column(
+        "article_id",
+        sa.BigInteger,
+        sa.ForeignKey(f"{PLATFORM}.news_articles.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("text_hash", sa.String(64), nullable=False),
+    schema=PLATFORM,
+)
+
+sentiment_gate = sa.Table(
+    "sentiment_gate",
+    metadata,
+    sa.Column("model", sa.String(128), primary_key=True),
+    sa.Column("tau", sa.Float, nullable=False),
+    sa.Column("open_rate", sa.Float, nullable=False),
+    sa.Column("sample_size", sa.Integer, nullable=False),
+    sa.Column("updated", sa.DateTime(timezone=True), nullable=False),
+    schema=PLATFORM,
+)
+
 DECISION_ACTIONS = ("authorize", "do_nothing", "reject")
 
 decisions = sa.Table(

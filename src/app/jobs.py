@@ -18,7 +18,8 @@ from app.core.database import engine as db_engine
 from app.core.settings import get_settings
 from app.features.lifecycle.service import Lifecycle
 from app.features.scanner import backfill, lists
-from app.features.scanner.news import NewsFeed, NewsStore
+from app.features.scanner.news import NewsFeed, NewsRepository, NewsStore
+from app.features.scanner.pg_stores import PostgresNewsRepository, PostgresSentimentStore
 from app.features.scanner.sentiment import Scorer
 from app.features.scanner.service import ROOT, Scanner
 from app.features.systematic import agent_lab, research
@@ -58,12 +59,21 @@ def lifecycle() -> int:
 
 
 def scanner() -> Scanner:
-    headlines = NewsStore(ROOT / "news.sqlite")
+    backend = get_settings().state_backend
+    headlines: NewsRepository
+    if backend == "postgres":
+        pg_engine = db_engine()
+        headlines = PostgresNewsRepository(pg_engine)
+        scorer = Scorer(headlines, store=PostgresSentimentStore(pg_engine))
+    else:
+        sqlite_news = NewsStore(ROOT / "news.sqlite")
+        headlines = sqlite_news
+        scorer = Scorer(sqlite_news)
     return Scanner(
         get_trading_client(),
         get_stock_data_client(),
         news=NewsFeed(get_news_client(), headlines),
-        sentiment=Scorer(headlines),
+        sentiment=scorer,
     )
 
 

@@ -100,7 +100,7 @@ BY_NAME = {feature.name: feature for feature in FEATURES}
 LOCKED = {
     "momentum_126@v1": "97982e9f11f7cf01",
     "volatility_63@v1": "1742a1c372cbea5f",
-    "sentiment_24h@v2": "feba892433a7a9fd",
+    "sentiment_24h@v2": "1bc54960e9d70c3d",
     "obi_10bps@v1": "d797fbf274af7f3b",
 }
 

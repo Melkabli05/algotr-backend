@@ -1,8 +1,5 @@
-import json
-import sqlite3
 from collections import defaultdict
 from collections.abc import Collection
-from contextlib import closing
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -12,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 from app.core import audit
 from app.features.scanner import mood, news
 from app.features.scanner.headlines import Event
-from app.features.scanner.news import NewsStore, parse
+from app.features.scanner.news import NewsRepository, parse
 
 KIND = "veto-study"
 HORIZONS = (1, 5, 21)
@@ -64,11 +61,11 @@ class VetoStudy(BaseModel):
     notes: list[str]
 
 
-def onsets(store: NewsStore, members: Collection[str], sessions: pd.DatetimeIndex) -> pd.DataFrame:
+def onsets(
+    store: NewsRepository, members: Collection[str], sessions: pd.DatetimeIndex
+) -> pd.DataFrame:
     """Each name's veto events: the session it was first vetoed on, with the kind of event."""
-    with closing(store.connect()) as connection:
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(HIGH, (json.dumps(sorted(members)),)).fetchall()
+    rows = store.high_severity(members)
     found = []
     for row in rows:
         event = Event(
@@ -77,8 +74,10 @@ def onsets(store: NewsStore, members: Collection[str], sessions: pd.DatetimeInde
             severity=row["severity"],
             label=row["label"],
         )
+        raw_created = row["created"]
+        moment = raw_created if isinstance(raw_created, datetime) else parse(str(raw_created))
         if event.veto and row["tags"] <= news.MAX_TAGS_FOR_VETO:
-            found.append((row["symbol"], row["kind"], parse(row["created"])))
+            found.append((row["symbol"], row["kind"], moment))
     frame = pd.DataFrame(found, columns=["symbol", "kind", "time"])
     if frame.empty:
         return frame.assign(session=pd.Series(dtype="datetime64[ns]"))
@@ -113,7 +112,7 @@ def study(
     close: pd.DataFrame,
     opens: pd.DataFrame,
     ok: pd.DataFrame,
-    store: NewsStore,
+    store: NewsRepository,
     members: Collection[str],
 ) -> VetoStudy:
     """Whether names the veto blocks went on to do worse than the names it let through."""

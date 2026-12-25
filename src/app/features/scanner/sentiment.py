@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 import numpy as np
 import pandas as pd
@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from app.core import sidecar
 from app.features.scanner import headlines
 from app.features.scanner.headlines import Event
-from app.features.scanner.news import Headline, NewsStore, Sentiment
+from app.features.scanner.news import Headline, NewsRepository, NewsStore, Sentiment
 
 logger = logging.getLogger(__name__)
 
@@ -311,17 +311,45 @@ def row_to_sentiment(row: sqlite3.Row) -> Sentiment:
     )
 
 
+class SentimentRepository(Protocol):
+    """Common interface implemented by SQLite `SentimentStore` and `PostgresSentimentStore`."""
+
+    def unscored(self, limit: int) -> list[tuple[int, str]]: ...
+
+    def cached(self, hashes: Collection[str], model: str) -> dict[str, Sentiment]: ...
+
+    def add(self, records: list[Sentiment]) -> None: ...
+
+    def unmeasured(self, limit: int, model: str = MODEL) -> list[tuple[str, str]]: ...
+
+    def measured(self, spreads: dict[str, float], model: str = MODEL) -> None: ...
+
+    def calibrate(self, now: datetime, model: str = MODEL) -> float | None: ...
+
+    def gate(self, model: str = MODEL) -> float | None: ...
+
+    def link(self, links: dict[int, str]) -> None: ...
+
+    def counts(self, model: str) -> tuple[int, int, float | None, datetime | None]: ...
+
+
 class Scorer:
     """Gives every headline a sentiment record, scoring each distinct text once."""
 
     def __init__(
         self,
-        news: NewsStore,
+        news: NewsRepository | None = None,
         classify: Classify = finbert,
         usable: Callable[[], bool] = ready,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        store: SentimentRepository | None = None,
     ) -> None:
-        self.store = SentimentStore(news)
+        if store is not None:
+            self.store: SentimentRepository = store
+        elif isinstance(news, NewsStore):
+            self.store = SentimentStore(news)
+        else:
+            raise ValueError("Provide either a SQLite NewsStore or an explicit SentimentRepository")
         self.classify = classify
         self.usable = usable
         self.clock = clock

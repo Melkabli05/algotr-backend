@@ -95,3 +95,103 @@ def test_postgres_edgar_store_implements_filing_repository(database: sa.engine.E
     edgar = Edgar("test@example.com", repo, http=httpx.Client())
     edgar.http.close()
     assert edgar.store is repo
+
+
+def test_postgres_news_and_sentiment_full_pipeline(database: sa.engine.Engine) -> None:
+    import pandas as pd
+
+    from app.features.scanner import mood, vetoes
+    from app.features.scanner.news import NewsRepository, Sentiment
+    from app.features.scanner.pg_stores import PostgresNewsRepository, PostgresSentimentStore
+    from app.features.scanner.sentiment import MODEL, Scorer, SentimentRepository
+
+    news_repo: NewsRepository = PostgresNewsRepository(database)
+    sent_repo: SentimentRepository = PostgresSentimentStore(database)
+    now = datetime(2026, 7, 1, 14, 0, tzinfo=UTC)
+
+    # Track & ingest two articles (one high-severity halt for veto onset).
+    assert news_repo.untracked(["AAPL", "MSFT"]) == ["AAPL", "MSFT"]
+    news_repo.track(["AAPL"], now)
+    assert news_repo.untracked(["AAPL", "MSFT"]) == ["MSFT"]
+
+    added = news_repo.add(
+        [
+            {
+                "id": 501,
+                "created_at": now.isoformat(),
+                "source": "Reuters",
+                "headline": "AAPL faces trading halt investigation",
+                "summary": "Brief",
+                "url": "https://example.com/501",
+                "symbols": ["AAPL"],
+            },
+            {
+                "id": 502,
+                "created_at": now.isoformat(),
+                "source": "Reuters",
+                "headline": "MSFT beats earnings expectations strongly",
+                "summary": "Strong quarter",
+                "url": "https://example.com/502",
+                "symbols": ["MSFT"],
+            },
+        ]
+    )
+    assert added == 2
+    assert news_repo.count() == 2
+    assert news_repo.latest() == now
+
+    # Unscored -> add sentiment -> link -> counts -> measured.
+    unscored = sent_repo.unscored(10)
+    assert len(unscored) == 2
+    sent_repo.add(
+        [
+            Sentiment(
+                text_hash="h1",
+                model=MODEL,
+                score=-0.8,
+                risk=1,
+                confidence=0.95,
+                positive=0.02,
+                negative=0.93,
+                neutral=0.05,
+                fallback=False,
+                processed=now,
+                uncertainty=None,
+            ),
+            Sentiment(
+                text_hash="h2",
+                model=MODEL,
+                score=0.7,
+                risk=0,
+                confidence=0.91,
+                positive=0.88,
+                negative=0.03,
+                neutral=0.09,
+                fallback=False,
+                processed=now,
+                uncertainty=0.05,
+            ),
+        ]
+    )
+    sent_repo.link({501: "h1", 502: "h2"})
+    assert sent_repo.unmeasured(10, MODEL) == [("h1", "AAPL faces trading halt investigation")]
+    sent_repo.measured({"h1": 0.04}, MODEL)
+    scored_n, backlog_n, fallback_rate, last_ts = sent_repo.counts(MODEL)
+    assert scored_n == 2 and backlog_n == 0 and fallback_rate == 0.0 and last_ts == now
+
+    # Scorer works seamlessly with PostgresSentimentStore.
+    scorer = Scorer(news_repo, store=sent_repo)
+    assert scorer.store is sent_repo
+
+    # mood.scored & vetoes.onsets both work on PostgresNewsRepository with zero SQLite.
+    frame = mood.scored(
+        news_repo,
+        ["AAPL", "MSFT"],
+        start=datetime(2026, 6, 30, 0, 0, tzinfo=UTC),
+        end=datetime(2026, 7, 2, 0, 0, tzinfo=UTC),
+    )
+    assert len(frame) == 2
+
+    sessions = pd.bdate_range("2026-06-29", periods=5)
+    onset_df = vetoes.onsets(news_repo, ["AAPL", "MSFT"], sessions)
+    assert isinstance(onset_df, pd.DataFrame)

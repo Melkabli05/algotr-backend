@@ -231,9 +231,12 @@ def test_the_status_counts_records_the_backlog_and_the_share_below_the_threshold
 
 
 def test_a_record_of_another_model_is_not_used(news: NewsStore) -> None:
+    from app.features.scanner.sentiment import SentimentStore
+
     add(news, (1, "Acme Wins", ["ACME"]))
     first = scorer(news, Classifier())
     first.score_new()
+    assert isinstance(first.store, SentimentStore)
     with closing(first.store.connect()) as connection, connection:
         connection.execute("UPDATE sentiment_cache SET model = 'someone/else@1'")
     item = news.of(["ACME"], NOW - timedelta(days=1))["ACME"]

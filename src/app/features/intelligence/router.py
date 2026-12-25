@@ -15,14 +15,40 @@ from app.features.intelligence.factory import ExperimentRequest, ExperimentVerdi
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
 from app.features.systematic import backtest
 from app.features.systematic.catalog import STRATEGIES
-from app.quant import history, opportunities, scenarios
+from app.quant import conformal, history, opportunities, scenarios, tail_risk
 from app.quant.attribution import StressReport
+from app.quant.conformal import ExecutionCostEstimate
 from app.quant.opportunities import Opportunity
 from app.quant.portfolio_engine import SleeveAllocation
 from app.quant.regime_engine import RegimeSnapshot
 from app.quant.scenarios import DigitalTwinReport
+from app.quant.tail_risk import CopulaTailDependence, EvtTailEstimate
 
 router = APIRouter(prefix="/intelligence", tags=["intelligence"])
+
+
+class TailRiskRequest(BaseModel, frozen=True):
+    symbol: str = Field(min_length=1, max_length=32)
+    benchmark: str = Field(default="SPUS", min_length=1, max_length=32)
+    threshold_quantile: float = Field(default=0.90, ge=0.50, lt=0.99)
+    tail_quantile: float = Field(default=0.05, ge=0.01, le=0.25)
+
+
+class TailRiskResponse(BaseModel, frozen=True):
+    symbol: str
+    benchmark: str
+    evt: EvtTailEstimate
+    dependence: CopulaTailDependence
+
+
+class ExecutionCostRequest(BaseModel, frozen=True):
+    symbol: str = Field(min_length=1, max_length=32)
+    order_notional: float = Field(ge=0.0)
+    adv_notional: float = Field(gt=0.0)
+    daily_vol: float | None = Field(default=None, ge=0.0)
+    spread_bps: float = Field(default=5.0, ge=0.0)
+    commission_bps: float = Field(default=0.0, ge=0.0)
+    impact_coeff: float = Field(default=0.10, ge=0.0)
 
 
 class OpportunitiesRequest(BaseModel, frozen=True):
@@ -276,3 +302,58 @@ def get_command_center(
         recent_drift_count=len(evidence.recent_drift),
         recent_decision_count=len(evidence.recent_decisions),
     )
+
+
+@router.post("/tail-risk")
+def evaluate_tail_risk(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: TailRiskRequest,
+) -> TailRiskResponse:
+    """Estimate EVT (POT/GPD) tail risk and Student-t copula lower-tail dependence."""
+    sym = request.symbol.upper()
+    bench = request.benchmark.upper()
+    symbols = sorted({sym, bench})
+    try:
+        closes = history.cached_closes(stocks, crypto, symbols)
+        if sym not in closes.columns or bench not in closes.columns:
+            raise ValueError(f"Missing close history for {sym} or {bench}")
+        returns = closes.pct_change().dropna(how="all")
+        evt = tail_risk.evt_pot_tail(returns[sym], threshold_quantile=request.threshold_quantile)
+        dep = tail_risk.tail_dependence(
+            returns[sym], returns[bench], quantile=request.tail_quantile
+        )
+        return TailRiskResponse(symbol=sym, benchmark=bench, evt=evt, dependence=dep)
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/execution-cost")
+def estimate_order_cost(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: ExecutionCostRequest,
+) -> ExecutionCostEstimate:
+    """Estimate commission, half-spread, and square-root market impact for an order."""
+    sym = request.symbol.upper()
+    try:
+        if request.daily_vol is not None:
+            daily_vol = request.daily_vol
+        else:
+            closes = history.cached_closes(stocks, crypto, [sym])
+            if sym not in closes.columns:
+                raise ValueError(f"No close series available for {sym}")
+            rets = closes[sym].pct_change().dropna()
+            if len(rets) < 20:
+                raise ValueError(f"Insufficient return history for {sym} volatility")
+            daily_vol = float(rets.iloc[-20:].std(ddof=1))
+        return conformal.estimate_execution_cost(
+            request.order_notional,
+            request.adv_notional,
+            daily_vol,
+            spread_bps=request.spread_bps,
+            commission_bps=request.commission_bps,
+            impact_coeff=request.impact_coeff,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

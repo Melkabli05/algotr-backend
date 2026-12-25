@@ -341,3 +341,33 @@ def test_opportunities_and_command_center_endpoints(
     assert body["regime"] is not None
     assert body["active_breaker_count"] == 0
     assert body["recent_decision_count"] == 0
+
+
+def test_tail_risk_and_execution_cost_endpoints(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prices = _synthetic_prices(["SPUS", "HLAL"], n=220)
+    monkeypatch.setattr(history, "cached_closes", lambda s, c, names: prices.closes)
+
+    tr = client.post(
+        "/intelligence/tail-risk",
+        json={"symbol": "SPUS", "benchmark": "HLAL"},
+    )
+    assert tr.status_code == 200
+    tr_body = tr.json()
+    assert tr_body["evt"]["expected_shortfall_99"] >= tr_body["evt"]["var_99"]
+    assert 0.0 <= tr_body["dependence"]["student_t_lower_tail"] <= 1.0
+
+    ec = client.post(
+        "/intelligence/execution-cost",
+        json={
+            "symbol": "SPUS",
+            "order_notional": 25_000.0,
+            "adv_notional": 5_000_000.0,
+            "spread_bps": 4.0,
+        },
+    )
+    assert ec.status_code == 200
+    ec_body = ec.json()
+    assert ec_body["total_cost_bps"] > 2.0
+    assert ec_body["total_cost_usd"] > 0.0

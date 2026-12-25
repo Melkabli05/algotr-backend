@@ -4,6 +4,7 @@ from collections.abc import Sequence
 import numpy as np
 import pandas as pd
 from arch.bootstrap import StationaryBootstrap, optimal_block_length
+from pydantic import BaseModel
 from scipy import stats
 
 EULER_GAMMA = 0.5772156649015329
@@ -195,3 +196,67 @@ def sharpe_difference_p(
     draws = bootstrap.apply(t_stat, reps).ravel()
     exceedances = int(np.sum(draws >= t_obs))
     return float((exceedances + 1) / (reps + 1))
+
+
+class PurgedFold(BaseModel, frozen=True):
+    """One chronological expanding-window walk-forward fold with purge and embargo gaps."""
+
+    fold: int
+    train_indices: list[int]
+    test_indices: list[int]
+    purged_count: int
+    embargoed_count: int
+
+
+def purged_walk_forward_splits(
+    n_samples: int,
+    *,
+    n_splits: int = 5,
+    test_size: int | None = None,
+    purge: int = 0,
+    embargo: int = 0,
+) -> list[PurgedFold]:
+    """Build strictly chronological expanding walk-forward folds with purge/embargo gaps.
+
+    For each fold, training indices end at least `purge` observations before the test block
+    starts (`max(train) <= min(test) - 1 - purge`). `embargo` skips observations immediately
+    after each test block when advancing to the next fold's test window.
+    """
+    if n_splits < 1:
+        raise ValueError("n_splits must be >= 1")
+    if purge < 0 or embargo < 0:
+        raise ValueError("purge and embargo must be >= 0")
+    if n_samples <= 1:
+        return []
+
+    block = test_size if test_size is not None else max(1, n_samples // (n_splits + 1))
+    if block < 1:
+        raise ValueError("test_size must be >= 1")
+
+    folds: list[PurgedFold] = []
+    # Reserve at least one training bar + purge before the first test block.
+    total_test_span = n_splits * block + max(0, n_splits - 1) * embargo
+    first_test_start = n_samples - total_test_span
+    if first_test_start - purge < 1:
+        first_test_start = purge + 1
+
+    for idx in range(n_splits):
+        test_start = first_test_start + idx * (block + embargo)
+        test_end = test_start + block
+        if test_end > n_samples:
+            break
+        train_end = test_start - purge
+        if train_end < 1:
+            continue
+        purged_n = min(purge, test_start)
+        embargoed_n = min(embargo, max(0, n_samples - test_end)) if idx < n_splits - 1 else 0
+        folds.append(
+            PurgedFold(
+                fold=len(folds),
+                train_indices=list(range(0, train_end)),
+                test_indices=list(range(test_start, test_end)),
+                purged_count=purged_n,
+                embargoed_count=embargoed_n,
+            )
+        )
+    return folds

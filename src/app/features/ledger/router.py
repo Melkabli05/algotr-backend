@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from app.core.types import Symbol
 from app.features.ledger import purification
@@ -136,3 +136,27 @@ def put_ratios(ledger: Books, ratios: dict[str, Ratio | None]) -> dict[str, Deci
     """Set the share of each holding's dividends to purify (0.012 for 1.2%); null removes one."""
     ledger.store.set_ratios({key.upper().replace("/", ""): value for key, value in ratios.items()})
     return ledger.store.ratios()
+
+
+class PerShareRequest(BaseModel, frozen=True):
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    impure_per_share: dict[str, Decimal]
+    shares_override: dict[str, Decimal] | None = None
+
+
+@router.post("/purification/aaoifi-per-share")
+def compute_aaoifi_per_share(
+    ledger: Books,
+    request: PerShareRequest,
+) -> purification.PerShareStatement:
+    """Compute AAOIFI Standard No. 21 per-share purification across held or supplied shares."""
+    year = request.year or datetime.now(UTC).year
+    if request.shares_override is not None:
+        shares = request.shares_override
+    else:
+        shares = {
+            holding.symbol: Decimal(str(holding.qty))
+            for holding in ledger.holdings("fifo")
+            if holding.qty > 0
+        }
+    return purification.per_share_statement(shares, request.impure_per_share, year=year)

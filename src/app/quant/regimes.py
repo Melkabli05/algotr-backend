@@ -66,7 +66,13 @@ def fit(closes: pd.Series) -> Regimes:
             np.random.seed(SEED)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                result = model.fit(search_reps=SEARCHES, disp=False)
+                try:
+                    result = model.fit(search_reps=SEARCHES, disp=False)
+                except ValueError:
+                    logger.warning(
+                        "MarkovRegression search_reps untransform failed; falling back to EM start"
+                    )
+                    result = model.fit(search_reps=0, em_iter=20, disp=False)
         finally:
             np.random.set_state(saved_state)
     mle_retvals = getattr(result, "mle_retvals", None)

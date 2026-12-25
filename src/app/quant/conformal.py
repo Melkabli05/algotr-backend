@@ -1,13 +1,13 @@
-"""Split conformal prediction intervals and square-root execution cost estimation.
+"""Prediction intervals and execution-cost estimates.
 
-Provides finite-sample distribution-free prediction intervals (`SplitConformalRegressor`) and
-a square-root market-impact + spread + commission cost model (`estimate_execution_cost`)
-for realistic pre-trade transaction cost estimation.
+Split conformal's finite-sample marginal coverage requires exchangeability; it is not guaranteed
+for dependent financial time series. AdaptiveTimeSeriesConformal provides rolling empirical
+calibration with explicit monitoring, not a distribution-free guarantee.
 """
 
 import math
 from collections.abc import Sequence
-from typing import Self
+from typing import Literal, Self
 
 import numpy as np
 import pandas as pd
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 
 class ConformalInterval(BaseModel, frozen=True):
-    """Distribution-free prediction interval guaranteed at finite-sample level `1 - alpha`."""
+    """Split-conformal interval; coverage guarantee requires exchangeable calibration/test data."""
 
     point_forecast: float
     lower: float
@@ -26,7 +26,7 @@ class ConformalInterval(BaseModel, frozen=True):
 
 
 class SplitConformalRegressor:
-    """Split conformal predictor using absolute calibration residuals."""
+    """Split conformal predictor; do not claim formal coverage under financial time dependence."""
 
     def __init__(self) -> None:
         self.residuals_: np.ndarray | None = None
@@ -98,6 +98,55 @@ class SplitConformalRegressor:
         return float(hits / len(intervals))
 
 
+class AdaptiveTimeSeriesConformal:
+    """Rolling residual-quantile calibration for sequential forecasts.
+
+    This is an adaptive empirical interval, not a finite-sample distribution-free guarantee.
+    Update only after the corresponding outcome is observed; never calibrate on future residuals.
+    """
+
+    def __init__(self, max_window: int = 500, min_observations: int = 40) -> None:
+        if max_window < min_observations or min_observations < 2:
+            raise ValueError("max_window must be >= min_observations >= 2")
+        self.max_window = max_window
+        self.min_observations = min_observations
+        self._residuals: list[float] = []
+
+    @property
+    def observations(self) -> int:
+        return len(self._residuals)
+
+    def update(self, y_true: float, y_pred: float) -> None:
+        if not math.isfinite(y_true) or not math.isfinite(y_pred):
+            raise ValueError("observed and predicted values must be finite")
+        self._residuals.append(abs(float(y_true) - float(y_pred)))
+        if len(self._residuals) > self.max_window:
+            del self._residuals[: len(self._residuals) - self.max_window]
+
+    def predict_interval(self, y_pred: float, *, alpha: float = 0.10) -> ConformalInterval:
+        if not 0.0 < alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1)")
+        if len(self._residuals) < self.min_observations:
+            raise RuntimeError(
+                f"Need {self.min_observations} observed residuals; have {len(self._residuals)}"
+            )
+        if not math.isfinite(y_pred):
+            raise ValueError("y_pred must be finite")
+        # Conservative empirical order statistic. Coverage is monitored, not guaranteed.
+        rank = min(
+            len(self._residuals) - 1, math.ceil((len(self._residuals) + 1) * (1 - alpha)) - 1
+        )
+        radius = float(np.partition(np.asarray(self._residuals), rank)[rank])
+        return ConformalInterval(
+            point_forecast=float(y_pred),
+            lower=float(y_pred - radius),
+            upper=float(y_pred + radius),
+            alpha=float(alpha),
+            radius=radius,
+            calibration_size=len(self._residuals),
+        )
+
+
 class ExecutionCostEstimate(BaseModel, frozen=True):
     """Breakdown of estimated commission, half-spread, and square-root market impact."""
 
@@ -109,6 +158,7 @@ class ExecutionCostEstimate(BaseModel, frozen=True):
     market_impact_bps: float
     total_cost_bps: float
     total_cost_usd: float
+    calibration_status: Literal["assumption_based"] = "assumption_based"
 
 
 def estimate_execution_cost(
@@ -120,7 +170,7 @@ def estimate_execution_cost(
     commission_bps: float = 0.0,
     impact_coeff: float = 0.10,
 ) -> ExecutionCostEstimate:
-    """Estimate round-trip-consistent one-way execution cost via square-root market impact.
+    """Estimate one-way cost using explicit assumptions, not empirically calibrated coefficients.
 
     Total cost (bps) equals:
     `commission_bps + 0.5 * spread_bps + impact_coeff * daily_vol * sqrt(Q / ADV) * 1e4`.

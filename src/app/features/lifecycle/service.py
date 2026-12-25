@@ -29,10 +29,10 @@ from app.core.tables import (
 )
 from app.features.lifecycle import gates
 from app.features.lifecycle.gates import Gate, Track
-from app.features.systematic import backtest, signals
+from app.features.systematic import backtest, lab, signals
 from app.features.systematic.catalog import STRATEGIES
 from app.features.systematic.schemas import StrategySpec
-from app.quant import history, performance
+from app.quant import history, performance, proxy
 
 logger = logging.getLogger(__name__)
 
@@ -136,9 +136,15 @@ class Lifecycle:
     either sends it back to research, so what trades is always what passed.
     """
 
-    def __init__(self, prices: Prices, now: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self,
+        prices: Prices,
+        now: Callable[[], datetime] | None = None,
+        search: Callable[[], lab.Search] | None = None,
+    ) -> None:
         self.prices = prices
         self.now = now or (lambda: datetime.now(UTC))
+        self.search = search
         self.lock = Lock()
         self.last: dict[str, tuple[datetime, list[Gate]]] = {}
         self.scheduler = AsyncIOScheduler(timezone=UTC)
@@ -165,18 +171,48 @@ class Lifecycle:
             self.scheduler.shutdown(wait=False)
 
     def bootstrap(self, trading_now: Iterable[str]) -> None:
-        """Strategies the autopilot already trades start live; the rest start in research."""
+        """Import unknown strategies into research; prior trading is not lifecycle evidence."""
         trading = set(trading_now)
         with self.lock, transaction() as connection:
             known = {row.name for row in connection.execute(sa.select(strategies.c.name))}
+            # Reconcile records created by the old bootstrap behavior: importing a strategy
+            # because it was already traded is not evidence that it passed the lifecycle.
+            for name in known:
+                current = connection.execute(
+                    sa.select(strategies).where(strategies.c.name == name)
+                ).one_or_none()
+                if current is None or current.stage != "live":
+                    continue
+                previous = connection.execute(
+                    sa.select(lifecycle_events.c.actor, lifecycle_events.c.gates)
+                    .where(lifecycle_events.c.strategy == name)
+                    .order_by(lifecycle_events.c.id.desc())
+                    .limit(1)
+                ).one_or_none()
+                unverified_import = previous is not None and previous.actor == "bootstrap"
+                legacy_override = (
+                    previous is not None and previous.actor == "manual" and not previous.gates
+                )
+                if unverified_import or legacy_override:
+                    self.move(
+                        connection,
+                        name,
+                        "live",
+                        "research",
+                        current.version_id,
+                        "auto",
+                        "Legacy unverified promotion revoked: no lifecycle evidence",
+                        [],
+                    )
             for name, spec in STRATEGIES.items():
                 if name in known:
                     continue
                 version = self.ensure_version(connection, spec, None)
-                stage: Stage = "live" if name in trading else "research"
+                stage: Stage = "research"
                 reason = (
-                    "Traded by the autopilot before the lifecycle existed"
-                    if stage == "live"
+                    "Imported strategy starts in research; historical autopilot activity "
+                    "is not forward validation"
+                    if name in trading
                     else "New to the lifecycle"
                 )
                 self.move(connection, name, None, stage, version.id, "bootstrap", reason, [])
@@ -295,7 +331,7 @@ class Lifecycle:
             reason = "Its parameters or code changed; the new version starts in research"
             self.move(connection, spec.name, row.stage, "research", version.id, "auto", reason, [])
             return self.latest_event(connection, spec.name)
-        found = self.gates_for(connection, spec, row, full, held, closes=closes)
+        found = self.gates_for(connection, spec, row, full, held, closes=closes, opens=prices.opens)
         self.last[spec.name] = (self.now(), found)
         following = NEXT.get(row.stage)
         if following is None or not found or not all(gate.passed for gate in found):
@@ -509,13 +545,44 @@ class Lifecycle:
         full: Track,
         held: pd.DataFrame,
         closes: pd.DataFrame | None = None,
+        opens: pd.DataFrame | None = None,
     ) -> list[Gate]:
         since = row.stage_since.date()
         if row.stage == "research":
-            return [gates.research_gate(full)]
+            # Use the same five acceptance checks and the same persistent trial search as
+            # manual/automatic research selection. Lifecycle promotion is not a second policy.
+            try:
+                search = (
+                    self.search()
+                    if self.search is not None
+                    else lab.Search(trials=max(STRATEGIES.trials(), 1), spreads={})
+                )
+            except Exception:
+                logger.exception(
+                    "Could not load the research trial history; using the saved rule registry"
+                )
+                search = lab.Search(trials=max(STRATEGIES.trials(), 1), spreads={})
+            result = backtest.run(
+                closes if closes is not None else pd.DataFrame(),
+                spec,
+                opens=opens,
+                trials=search.trials,
+                spread=search.spreads.get(spec.name),
+                market=proxy.market() if spec.proxy else None,
+            )
+            return [
+                Gate(
+                    name=check.name,
+                    passed=check.passed,
+                    detail="Passed" if check.passed else "Failed",
+                )
+                for check in result.checks
+            ]
         if row.stage == "validated":
             recorded = self.decisions(connection, spec.name, row.version_id, since)
             return [gates.validation_gate(recorded, by_day(held, recorded))]
+        # Forward stages are judged only on persisted forward fills. Recorded decisions and
+        # historical backtests are useful diagnostics, but cannot substitute for execution evidence.
         filled = (
             self.fill_based_track(
                 connection, spec.name, row.stage, since, closes, full.periods_per_year
@@ -523,20 +590,21 @@ class Lifecycle:
             if closes is not None
             else None
         )
-        live = filled or (
-            self.recorded_track(
-                connection, spec.name, row.version_id, since, closes, full.periods_per_year
-            )
-            if closes is not None
-            else None
-        )
-        stretch = live or Track(
-            full.returns.loc[full.returns.index.date >= since], full.periods_per_year
-        )
+        if filled is None:
+            return [
+                Gate(
+                    name="Actual forward fill evidence available",
+                    passed=False,
+                    detail=(
+                        "No persisted shadow/canary fills with sufficient mark-to-market history; "
+                        "backtest fallback is prohibited"
+                    ),
+                )
+            ]
         if row.stage == "shadow":
-            return gates.shadow_gate(stretch)
+            return gates.shadow_gate(filled)
         if row.stage == "canary":
-            return gates.canary_gate(stretch, self.shadow_sharpe(connection, spec.name))
+            return gates.canary_gate(filled, self.shadow_sharpe(connection, spec.name))
         return []
 
     @staticmethod
@@ -609,13 +677,30 @@ class Lifecycle:
         return self.state(name)
 
     def set_stage(self, name: str, stage: Stage, reason: str) -> StrategyState:
-        """A person's override: any stage, recorded with their reason."""
+        """Allow manual safety demotions only; promotions must pass lifecycle gates."""
+        order: dict[Stage, int] = {
+            "research": 0,
+            "validated": 1,
+            "shadow": 2,
+            "canary": 3,
+            "live": 4,
+            "retired": 5,
+        }
         with self.lock, transaction() as connection:
             row = connection.execute(
                 sa.select(strategies).where(strategies.c.name == name)
             ).one_or_none()
             if row is None:
                 raise LookupError(name)
+            if row.stage == "retired" and stage != "retired":
+                raise ApprovalError(
+                    "Retired strategies cannot be reactivated through a manual stage override"
+                )
+            if stage != "retired" and order[stage] >= order[row.stage]:
+                raise ApprovalError(
+                    "Manual stage changes may only demote or retire; promotions must pass "
+                    "automated gates and explicit approval"
+                )
             self.move(connection, name, row.stage, stage, row.version_id, "manual", reason, [])
         return self.state(name)
 

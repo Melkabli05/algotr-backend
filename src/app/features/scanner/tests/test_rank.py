@@ -25,9 +25,9 @@ def market() -> features.Features:
     )
 
 
-def test_there_are_ten_variants_each_counted_once() -> None:
-    assert len(rank.VARIANTS) == 10
-    assert len({variant.label for variant in rank.VARIANTS}) == 10
+def test_there_are_twelve_variants_each_counted_once() -> None:
+    assert len(rank.VARIANTS) == 12
+    assert len({variant.label for variant in rank.VARIANTS}) == 12
     assert {variant.top_n for variant in rank.VARIANTS} == {10, 20}
 
 
@@ -53,6 +53,8 @@ def test_the_rank_average_is_taken_among_eligible_names_only() -> None:
     assert last["UP1"] > last["UP2"] > last["UP3"]
     assert last["UP1"] == pytest.approx(1.0)
     assert set(combined) == set(rank.SCORES)
+    assert "low_vol_60" in combined
+    assert combined["low_vol_60"].notna().any().any()
 
 
 def test_the_best_scoring_eligible_names_are_chosen_and_nothing_else() -> None:

@@ -128,3 +128,11 @@ def test_residual_momentum_waits_for_a_beta_and_a_full_window() -> None:
     first = score["S01"].first_valid_index()
     assert first is not None
     assert close.index.get_loc(first) >= 126 + 231 - 1
+
+
+def test_low_volatility_score_ranks_lower_realised_risk_higher() -> None:
+    quiet = stock("QUIET", 300, daily=0.001, noise=0.001, seed=10)
+    volatile = stock("VOLATILE", 300, daily=0.001, noise=0.03, seed=11)
+    found = features.compute(panel_of(quiet, volatile))
+    assert found.vol60["QUIET"].iloc[-1] < found.vol60["VOLATILE"].iloc[-1]
+    assert found.low_vol_60["QUIET"].iloc[-1] > found.low_vol_60["VOLATILE"].iloc[-1]

@@ -99,3 +99,38 @@ Not recommended: more reinforcement learning on two ETFs (measured here and in t
 - **Stock sleeve.** Residual momentum is in shadow. A plain equal-weight hold of the listed names beat every picking variant, so is the sleeve worth its risk at all, or should it become a volatility-scaled hold of the whole list?
 - **Universe.** Revisit SPSK, SPRE, UMMA and SPWO once they have a longer record, or sooner if you accept judging them on the literature alone. Gold stays out unless you decide otherwise.
 - **Online layer.** `universal-portfolios` as is, or a Fixed-Share function with turnover in the loss, when there are experts worth mixing.
+
+
+## Research catalogue added (25 December 2026)
+
+The API now exposes `GET /systematic/research-catalog`. It records the five evidence-backed hypotheses below, their mathematical definition, source literature, data requirements, known data gaps and status. These entries are **not tradeable strategies**; `trading_eligible` remains false for every research hypothesis.
+
+| Research candidate | Implementation state | Gate before any promotion |
+| --- | --- | --- |
+| Market-adjusted residual momentum, 12–1 | Existing `resmom_12_1` retained in shadow | Add point-in-time size/value factor returns and historical eligible universe; do not describe the current market-only residual as full factor residual momentum |
+| Quality / gross profitability | Registered, blocked by data | Restatement-aware point-in-time fundamentals and publication timestamps |
+| Defensive low volatility | New `low_vol_60` scanner score; ranks 60-session annualised realised volatility lower-first inside existing trend/liquidity eligibility | Compare long-only portfolio with the same-universe equal-weight benchmark after costs; point-in-time universe still blocks promotion |
+| Post-earnings announcement drift | Registered, blocked by data | Timestamped earnings surprises and point-in-time consensus estimates; SEC filings alone are insufficient |
+| Multi-asset time-series trend | New `multi-asset-etf-trend-research` template; 50/100/150/200/250-session trend blend, 12% target volatility, 1x cap, 25% partial adjustment | Longer overlapping asset histories, issuer-level Shariah verification, cost calibration and lifecycle gates |
+
+The scanner now counts all 12 pre-registered variants (including low-volatility) in its multiple-testing burden. Its score is a ranking characteristic, not an expected-return forecast. The long-only low-volatility adaptation is not the leveraged long-short Betting Against Beta portfolio from the cited paper.
+
+The multi-asset template is deliberately separate from the existing US equity ETF template. It excludes SPRE because its Shariah eligibility has not been established here; SPSK and each other fund still require issuer-methodology and purification review. Short histories and correlated equity holdings mean the template is research-only until the full evidence gates pass.
+
+The strategy research names are metadata; existing persisted strategy IDs remain unchanged. No existing strategy was renamed in the database, and no new candidate is automatically selected by automation.
+
+
+## Removing the fundamentals and earnings-data blockers
+
+The research data pipeline now has two source-backed ingestion paths:
+
+- **Quality / profitability:** SEC EDGAR CompanyFacts. The worker resolves current US ticker-to-CIK mappings from the SEC, fetches CompanyFacts using the configured `SEC_CONTACT` User-Agent, and creates one immutable feature snapshot per filing date. Every fact is filtered by both fiscal period end and SEC `filed` date; amended facts filed after a historical cutoff cannot leak into earlier snapshots. Features include gross profit/assets, operating income/assets, net income/assets, operating cash flow/assets and year-over-year asset growth. Missing facts remain null. Snapshots are stored in `platform.research_data` and indexed by availability time.
+- **Post-earnings announcement drift:** EODHD `Earnings.History` from the existing fundamentals request. Actual EPS, estimate EPS, fiscal period, report date and before/after-market classification are parsed and persisted with provider provenance. Events missing actuals, estimates or release-session classification are excluded. Before-market events are made available at the regular-session open; after-market events at 23:59:59 America/New_York because EODHD does not provide an exact release time, so daily-bar research must enter no earlier than the next tradable session after an after-close release.
+
+The new Alembic migration creates the append-only `platform.research_data` table. The existing nightly Shariah/EODHD worker persists earnings events; a new `nightly_sec_quality_backfill` task runs at 03:00 UTC and backfills SEC quality snapshots for configured symbols, strategy universes and symbols already present in the compliance universe. Both ingestion paths are idempotent.
+
+`GET /systematic/research-catalog` now derives readiness from persisted coverage, not a hard-coded label. Quality requires at least 100 symbols and 3 snapshots per symbol; PEAD requires at least 100 symbols and 8 events per symbol. Until those thresholds are met, the candidates remain `blocked_data`. Passing the threshold only permits research experiments; `trading_eligible` remains false.
+
+Important remaining limitations: SEC `company_tickers.json` represents current ticker mappings and does not reconstruct delisted-company membership. Historical Shariah screening methodology/status is still not backfilled. EODHD's historical estimate field is useful for event research but does not guarantee a complete intraday consensus-vintage archive. Therefore neither candidate can be promoted to paper automation solely because the coverage threshold is met.
+
+Sources: SEC EDGAR APIs and CompanyFacts (`https://www.sec.gov/search-filings/edgar-application-programming-interfaces`); SEC fair-access guidance (`https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data`); EODHD historical earnings fields (`https://eodhd.com/financial-academy/financial-faq/fundamentals-glossary-common-stock`).

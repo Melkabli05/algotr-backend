@@ -6,7 +6,8 @@ the existing book, subject to liquidity caps, requested capital limits, and per-
 Unallocated capital remains explicitly in `cash_reserve_usd`.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -34,6 +35,9 @@ class MarketplaceAllocation(BaseModel, frozen=True):
     cash_reserve_usd: float
     scores: dict[str, float]
     rejected: dict[str, str]
+    allocation_method: Literal[
+        "book_adjusted_heuristic", "pairwise_correlation_adjusted_heuristic"
+    ] = "book_adjusted_heuristic"
 
 
 def allocate_marketplace(
@@ -43,6 +47,7 @@ def allocate_marketplace(
     max_strategy_share: float = 0.40,
     max_uncertainty: float = 0.80,
     min_net_sharpe: float = 0.20,
+    correlations: Mapping[str, Mapping[str, float]] | None = None,
 ) -> MarketplaceAllocation:
     """Allocate `total_capital_usd` across competing proposals, including zero awards."""
     if total_capital_usd < 0.0:
@@ -51,6 +56,23 @@ def allocate_marketplace(
     if len(names) != len(set(names)):
         raise ValueError("Duplicate strategy names in proposals")
 
+    if correlations is not None:
+        for left in names:
+            for right in names:
+                if left == right:
+                    continue
+                value = correlations.get(left, {}).get(right)
+                reverse = correlations.get(right, {}).get(left)
+                if (
+                    value is None
+                    or reverse is None
+                    or not -1.0 <= value <= 1.0
+                    or abs(value - reverse) > 1e-6
+                ):
+                    raise ValueError(
+                        "correlations must contain a complete, symmetric matrix for all proposals"
+                    )
+
     scores: dict[str, float] = {}
     rejected: dict[str, str] = {}
     eligible: list[tuple[CapitalProposal, float, float]] = []
@@ -58,8 +80,16 @@ def allocate_marketplace(
     for prop in proposals:
         net_return = prop.expected_annual_return - (prop.annual_turnover * prop.cost_bps / 10_000.0)
         net_sharpe = net_return / prop.expected_annual_vol
-        corr_penalty = 1.0 - 0.5 * max(0.0, prop.correlation_with_book)
-        utility = net_sharpe * (1.0 - prop.uncertainty) * corr_penalty
+        book_penalty = 1.0 - 0.5 * max(0.0, prop.correlation_with_book)
+        pairwise_penalty = 1.0
+        if correlations is not None and len(names) > 1:
+            peer_corr = [
+                max(0.0, float(correlations[prop.strategy][other]))
+                for other in names
+                if other != prop.strategy
+            ]
+            pairwise_penalty = 1.0 / (1.0 + float(sum(peer_corr) / len(peer_corr)))
+        utility = net_sharpe * (1.0 - prop.uncertainty) * book_penalty * pairwise_penalty
         scores[prop.strategy] = float(max(utility, 0.0))
 
         if prop.uncertainty >= max_uncertainty:
@@ -120,4 +150,9 @@ def allocate_marketplace(
         cash_reserve_usd=cash_reserve,
         scores=scores,
         rejected=rejected,
+        allocation_method=(
+            "pairwise_correlation_adjusted_heuristic"
+            if correlations is not None
+            else "book_adjusted_heuristic"
+        ),
     )

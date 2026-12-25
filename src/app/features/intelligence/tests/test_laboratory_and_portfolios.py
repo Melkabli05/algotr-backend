@@ -61,6 +61,8 @@ def test_digital_market_laboratory_is_deterministic_and_ranks_competitors() -> N
     assert len(r1.competitors) == 2
     assert [c.rank for c in r1.competitors] == [1, 2]
     assert r1.sessions > 100
+    assert r1.pbo is not None
+    assert r1.trial_count == len(specs)
 
 
 def test_multi_portfolio_isolation_and_policy_enforcement(database: sa.engine.Engine) -> None:

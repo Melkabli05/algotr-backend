@@ -641,7 +641,8 @@ def test_a_canary_is_planned_at_its_share_of_the_capital(
 
     assert plan.scales == {"btc-trend-200": 0.1}
     automation.configure(AutomationConfig(mode="dry-run", automatic=False, strategies=BTC))
-    assert automation.plan(["btc-trend-200"], 0.5).scales == {}
+    # Manual selection cannot bypass the lifecycle's canary capital cap.
+    assert automation.plan(["btc-trend-200"], 0.5).scales == {"btc-trend-200": 0.1}
 
 
 def test_automatic_mode_includes_crypto_only_when_allowed(
@@ -1145,3 +1146,30 @@ def test_a_paused_strategy_is_left_out_in_either_mode(
         strategies=["halal-etf-trend", "btc-trend-200"], paused=["halal-etf-trend"]
     )
     assert automation.selected(manual) == ["btc-trend-200"]
+
+
+def test_manual_selection_cannot_bypass_lifecycle_stage_or_capital(
+    tmp_path: Path, market: dict[str, str]
+) -> None:
+    automation = build(tmp_path)
+    automation.lifecycle = Stages({"halal-etf-trend": 0.1})
+    config = AutomationConfig(
+        mode="dry-run",
+        automatic=False,
+        strategies=["halal-etf-trend", "btc-trend-200"],
+        crypto=True,
+    )
+    assert automation.selected(config) == ["halal-etf-trend"]
+    assert automation.stage_capital("halal-etf-trend") == pytest.approx(0.1)
+    assert automation.stage_capital("btc-trend-200") == pytest.approx(0.0)
+
+
+def test_production_autopilot_fails_closed_until_lifecycle_is_healthy(
+    tmp_path: Path, market: dict[str, str]
+) -> None:
+    automation = build(tmp_path)
+    automation.require_lifecycle = True
+    config = AutomationConfig(mode="dry-run", automatic=False, strategies=["halal-etf-trend"])
+    assert automation.selected(config) == []
+    assert automation.stage_capital("halal-etf-trend") == 0.0
+    assert automation.ensemble_admitted(AutomationConfig(automatic=True)) is False

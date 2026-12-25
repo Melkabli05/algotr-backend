@@ -29,6 +29,7 @@ class Features:
     adv20: pd.DataFrame
     gap90: pd.DataFrame
     vol60: pd.DataFrame
+    low_vol_60: pd.DataFrame
     history: pd.DataFrame
 
 
@@ -105,5 +106,6 @@ def compute(panel: pd.DataFrame) -> Features:
         adv20=(close * volume).rolling(ADV_WINDOW).mean(),
         gap90=daily.abs().rolling(GAP_WINDOW).max(),
         vol60=daily.rolling(VOL_WINDOW).std(),
+        low_vol_60=-(daily.rolling(VOL_WINDOW).std() * np.sqrt(YEAR)),
         history=close.notna().cumsum(),
     )

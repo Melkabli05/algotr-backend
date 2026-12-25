@@ -59,6 +59,8 @@ def change_stage(manager: Manager, log: Trail, name: str, change: StageChange) -
         state = manager.set_stage(name, change.stage, change.reason)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="No such strategy") from exc
+    except ApprovalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     log.record("lifecycle", {"strategy": name, "stage": change.stage, "reason": change.reason})
     return state
 

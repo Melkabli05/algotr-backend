@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -19,14 +20,14 @@ from app.core.broker import get_crypto_data_client, get_stock_data_client
 from app.core.database import engine as db_engine
 from app.core.database import transaction
 from app.core.settings import get_settings
-from app.core.tables import compliance, strategies, strategy_versions
+from app.core.tables import compliance, research_data, strategies, strategy_versions
 from app.features.compliance import fundamentals
 from app.features.compliance.standards import StandardName
 from app.features.drift.monitor import PATH as DRIFT_PATH
 from app.features.lifecycle import gates
 from app.features.lifecycle.service import Lifecycle, by_day
 from app.features.models import drift
-from app.features.systematic import agents, explanations, signals
+from app.features.systematic import agents, earnings_data, explanations, fundamental_data, signals
 from app.features.systematic.agents import ROOT as AGENTS_ROOT
 from app.features.systematic.agents import State as AgentState
 from app.features.systematic.catalog import STRATEGIES
@@ -47,6 +48,10 @@ app.conf.update(
         "nightly-shariah-screen": {
             "task": "app.worker.nightly_shariah_screen",
             "schedule": crontab(hour=2, minute=0),
+        },
+        "nightly-sec-quality-backfill": {
+            "task": "app.worker.nightly_sec_quality_backfill",
+            "schedule": crontab(hour=3, minute=0),
         },
     },
 )
@@ -206,6 +211,20 @@ def screen_symbols_from_eodhd(
             continue
         try:
             payload = fetch_payload(raw)
+            for event in earnings_data.parse_history(raw, payload):
+                connection.execute(
+                    insert(research_data)
+                    .values(
+                        symbol=event.symbol,
+                        dataset="earnings_surprise",
+                        observation_date=event.report_date,
+                        available_at=event.available_at,
+                        source=event.source,
+                        source_key=f"{event.fiscal_period.isoformat()}:{event.report_date.isoformat()}",
+                        payload=event.model_dump(mode="json"),
+                    )
+                    .on_conflict_do_nothing(constraint="research_data_source_key")
+                )
             snapshot = fundamentals.from_eodhd(raw, payload, as_of=today, standard=standard)
             verdict, _ = fundamentals.screen_and_record(
                 connection, snapshot, standard=standard, source="eodhd"
@@ -244,6 +263,10 @@ def nightly_shariah_screen() -> int:
         *settings.stream_symbols,
         *(symbol for spec in STRATEGIES.values() for symbol in spec.universe),
     }
+    with transaction() as connection:
+        symbols.update(
+            row.symbol for row in connection.execute(sa.select(compliance.c.symbol)).all()
+        )
 
     def fetch_payload(symbol: str) -> Mapping[str, Any]:
         url = f"https://eodhd.com/api/fundamentals/{symbol}.US"
@@ -257,3 +280,83 @@ def nightly_shariah_screen() -> int:
         count = screen_symbols_from_eodhd(connection, symbols, fetch_payload)
     logger.info("Shariah fundamentals screen: %d symbols updated", count)
     return count
+
+
+@app.task(name="app.worker.nightly_sec_quality_backfill")  # type: ignore[untyped-decorator]
+def nightly_sec_quality_backfill() -> int:
+    """Backfill annual quality snapshots from SEC facts using their actual filing dates."""
+    settings = get_settings()
+    if not settings.sec_contact:
+        logger.info("Skipping SEC quality backfill: SEC_CONTACT unset")
+        return 0
+
+    symbols_set = {
+        symbol.upper()
+        for symbol in (
+            *settings.stream_symbols,
+            *(asset for spec in STRATEGIES.values() for asset in spec.universe),
+        )
+        if "/" not in symbol
+    }
+    with transaction() as connection:
+        symbols_set.update(
+            row.symbol for row in connection.execute(sa.select(compliance.c.symbol)).all()
+        )
+    symbols = sorted(symbols_set)
+    headers = {"User-Agent": settings.sec_contact, "Accept-Encoding": "gzip, deflate"}
+    inserted = 0
+    with httpx.Client(
+        headers=headers, timeout=30.0, transport=httpx.HTTPTransport(retries=2)
+    ) as http:
+        tickers_response = http.get("https://www.sec.gov/files/company_tickers.json")
+        tickers_response.raise_for_status()
+        ticker_rows: Any = tickers_response.json()
+        cik_by_ticker = {
+            str(row.get("ticker", "")).upper(): int(row["cik_str"])
+            for row in ticker_rows.values()
+            if isinstance(row, Mapping) and row.get("ticker") and row.get("cik_str")
+        }
+        for symbol in symbols:
+            cik = cik_by_ticker.get(symbol)
+            if cik is None:
+                continue
+            try:
+                response = http.get(
+                    f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+                )
+                response.raise_for_status()
+                companyfacts: Any = response.json()
+                if not isinstance(companyfacts, Mapping):
+                    continue
+                snapshots = fundamental_data.build_quality_history(symbol, companyfacts)
+            except (httpx.HTTPError, ValueError, KeyError) as exc:
+                logger.warning("SEC quality backfill skipped for %s: %s", symbol, exc)
+                continue
+            rows = []
+            for snapshot in snapshots:
+                available = datetime.combine(
+                    snapshot.latest_filing_date, datetime.max.time(), tzinfo=UTC
+                )
+                rows.append(
+                    {
+                        "symbol": symbol,
+                        "dataset": "quality_snapshot",
+                        "observation_date": snapshot.as_of,
+                        "available_at": available,
+                        "source": "sec_edgar",
+                        "source_key": snapshot.as_of.isoformat(),
+                        "payload": snapshot.model_dump(mode="json"),
+                    }
+                )
+            if rows:
+                with transaction() as connection:
+                    result = connection.execute(
+                        insert(research_data)
+                        .values(rows)
+                        .on_conflict_do_nothing(constraint="research_data_source_key")
+                    )
+                    inserted += result.rowcount or 0
+            # SEC fair-access policy: remain comfortably below the published request ceiling.
+            time.sleep(0.15)
+    logger.info("SEC quality backfill: %d immutable PIT snapshots inserted", inserted)
+    return inserted

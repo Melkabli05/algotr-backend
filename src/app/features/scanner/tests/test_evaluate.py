@@ -25,10 +25,10 @@ def result(panel: pd.DataFrame) -> Evaluation:
 
 def test_every_variant_is_run_and_judged_together(result: Evaluation) -> None:
     assert [variant.label for variant in result.variants] == [v.label for v in rank.VARIANTS]
-    assert result.trials == 10
+    assert result.trials == len(rank.VARIANTS)
     for variant in result.variants:
         assert len(variant.checks) == 5
-        assert variant.checks[-1].name.endswith("(10 trials)")
+        assert variant.checks[-1].name.endswith(f"({len(rank.VARIANTS)} trials)")
         assert [point.fee_bps for point in variant.sensitivity] == [10.0, 25.0, 50.0]
         assert 0.0 <= variant.deflated_sharpe <= 1.0
 

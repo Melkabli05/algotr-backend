@@ -108,10 +108,12 @@ def _latest_xbrl_usd(us_gaap: Mapping[str, Any], *tags: str, as_of: date) -> flo
             for item in usd
             if isinstance(item, Mapping)
             and isinstance(item.get("end"), str)
+            and isinstance(item.get("filed"), str)
             and date.fromisoformat(item["end"]) <= as_of
+            and date.fromisoformat(item["filed"]) <= as_of
         ]
         if eligible:
-            latest = max(eligible, key=lambda item: (str(item["end"]), str(item.get("filed", ""))))
+            latest = max(eligible, key=lambda item: (str(item["end"]), str(item["filed"])))
             return _num(latest.get("val"))
     return 0.0
 

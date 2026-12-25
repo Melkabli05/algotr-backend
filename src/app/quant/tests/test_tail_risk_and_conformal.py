@@ -12,9 +12,15 @@ def test_evt_pot_tail_fits_fat_tails_and_orders_quantiles() -> None:
     assert est.total_observations == 800
     assert est.exceedances >= 15
     assert est.var_995 >= est.var_99 > 0.0
-    assert est.expected_shortfall_99 >= est.var_99
-    assert est.expected_shortfall_995 >= est.var_995
-    assert -0.5 <= est.shape_xi <= 0.95
+    assert np.isfinite(est.shape_xi)
+    if est.expected_shortfall_valid:
+        assert est.expected_shortfall_99 is not None
+        assert est.expected_shortfall_995 is not None
+        assert est.expected_shortfall_99 >= est.var_99
+        assert est.expected_shortfall_995 >= est.var_995
+    else:
+        assert est.expected_shortfall_99 is None
+        assert est.expected_shortfall_995 is None
 
 
 def test_evt_pot_tail_handles_short_history_and_bad_quantile() -> None:
@@ -102,3 +108,30 @@ def test_purged_walk_forward_splits_enforce_purge_and_embargo() -> None:
         assert min(nxt.test_indices) == max(prev.test_indices) + 1 + 2
         assert prev.embargoed_count == 2
     assert folds[-1].embargoed_count == 0
+
+
+def test_adaptive_time_series_conformal_requires_observed_residuals_and_rolls() -> None:
+    model = conformal.AdaptiveTimeSeriesConformal(max_window=50, min_observations=10)
+    with pytest.raises(RuntimeError, match="Need 10 observed residuals"):
+        model.predict_interval(0.0)
+    for i in range(60):
+        model.update(float(i) + 0.5, float(i))
+    interval = model.predict_interval(10.0, alpha=0.10)
+    assert interval.calibration_size == 50
+    assert interval.radius == pytest.approx(0.5)
+    assert interval.lower == pytest.approx(9.5)
+    assert interval.upper == pytest.approx(10.5)
+
+
+def test_effective_sample_size_penalizes_positive_serial_dependence() -> None:
+    rng = np.random.default_rng(2026)
+    innovations = rng.normal(0.0, 1.0, size=2_000)
+    iid = pd.Series(innovations)
+    ar = np.zeros_like(innovations)
+    for index in range(1, len(ar)):
+        ar[index] = 0.85 * ar[index - 1] + innovations[index]
+    dependent = pd.Series(ar)
+    assert validation.effective_sample_size(dependent) < validation.effective_sample_size(iid)
+    assert abs(validation.sharpe_t_statistic(dependent)) < abs(
+        dependent.mean() / dependent.std(ddof=1) * np.sqrt(len(dependent))
+    )

@@ -6,7 +6,7 @@ import pandas as pd
 from app.features.scanner import universe
 from app.features.scanner.features import Features
 
-SCORES = ("mom_12_1", "mom_6_1", "clenow_90", "rank_avg", "resmom_12_1")
+SCORES = ("mom_12_1", "mom_6_1", "clenow_90", "rank_avg", "resmom_12_1", "low_vol_60")
 TOP_N = (10, 20)
 MIN_HISTORY = 253
 MAX_GAP = 0.15
@@ -49,6 +49,8 @@ def scores(features: Features, ok: pd.DataFrame) -> dict[str, pd.DataFrame]:
         "clenow_90": features.clenow_90,
         "rank_avg": (ranked[0] + ranked[1]) / 2,
         "resmom_12_1": features.resmom_12_1,
+        # Negative trailing volatility: higher scores select lower-volatility names.
+        "low_vol_60": features.low_vol_60,
     }
 
 

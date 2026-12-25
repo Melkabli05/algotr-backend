@@ -183,7 +183,7 @@ def test_the_search_reports_the_spread_of_each_familys_sharpe_ratios(tmp_path: P
     sharpes = [c.sharpe / 252**0.5 for c in result.candidates]
     found = lab.search(log)
     assert found.spreads["halal-etf-trend"] == pytest.approx(float(np.std(sharpes, ddof=1)))
-    assert found.trials == 24
+    assert found.trials == 31
 
 
 def test_running_the_lab_tests_every_family_and_leaves_an_audit_trail(
@@ -198,6 +198,7 @@ def test_running_the_lab_tests_every_family_and_leaves_an_audit_trail(
         "btc-trend-200",
         "halal-etf-trend",
         "halal-multi-trend",
+        "multi-asset-etf-trend-research",
         "halal-etf-rotation",
     }
     assert result.errors == {}
@@ -235,6 +236,7 @@ def test_a_family_that_fails_is_reported_and_the_rest_still_finish(
     assert {f.family for f in result.families} == {
         "halal-etf-trend",
         "halal-multi-trend",
+        "multi-asset-etf-trend-research",
         "halal-etf-rotation",
     }
 

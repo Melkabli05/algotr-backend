@@ -14,8 +14,8 @@ from app.features.systematic.research_panel import build_panel
 from app.quant.research_allocation import optimize
 
 
-def input_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
-    opens = pd.date_range("2024-01-01T14:30:00Z", periods=35, freq="B")
+def input_frames(sessions: int = 35, decision_index: int = 25) -> tuple[pd.DataFrame, pd.DataFrame]:
+    opens = pd.date_range("2024-01-01T14:30:00Z", periods=sessions, freq="B")
     bars = pd.DataFrame(
         [
             {
@@ -34,8 +34,8 @@ def input_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
     membership = pd.DataFrame(
         [
             {
-                "decision_at": opens[25] + pd.Timedelta(hours=8),
-                "available_at": opens[25],
+                "decision_at": opens[decision_index] + pd.Timedelta(hours=8),
+                "available_at": opens[decision_index],
                 "security_id": "asset",
                 "eligible": True,
             }
@@ -163,3 +163,25 @@ def test_fundamental_ttl_uses_observation_not_late_ingestion() -> None:
         fundamentals=facts,
     )
     assert pd.isna(panel.frame.iloc[0]["feature_fund_quality"])
+
+
+def test_regime_features_use_only_benchmark_history_at_decision() -> None:
+    bars, membership = input_frames(sessions=145, decision_index=130)
+    first = build_panel(
+        bars, membership, benchmark="market", horizon=5, provenance="test", regime_features=True
+    )
+    bars.loc[bars["open_at"] > membership.iloc[0]["decision_at"], "close"] *= 4
+    second = build_panel(
+        bars, membership, benchmark="market", horizon=5, provenance="test", regime_features=True
+    )
+    columns = [name for name in first.frame if name.startswith("feature_regime_")]
+    assert first.frame[columns].notna().all().all()
+    pd.testing.assert_frame_equal(first.frame[columns], second.frame[columns])
+    assert first.frame.loc[
+        0,
+        [
+            "feature_regime_trending",
+            "feature_regime_ranging",
+            "feature_regime_volatile",
+        ],
+    ].sum() == pytest.approx(1)

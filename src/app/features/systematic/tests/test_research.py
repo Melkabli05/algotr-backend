@@ -78,6 +78,7 @@ def test_a_strategy_whose_prices_cannot_be_read_is_left_out_and_the_rest_still_c
     assert [stream.name for stream in found] == [
         "halal-etf-trend",
         "halal-multi-trend",
+        "multi-asset-etf-trend-research",
         "halal-etf-rotation",
     ]
     assert "No returns of btc-trend-200 to watch" in caplog.text

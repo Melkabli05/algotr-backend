@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from trading_node import validate
 
@@ -19,7 +20,7 @@ def prices(symbols: dict[str, float], days: int = 400, drift: float = 0.0006) ->
 
 
 def test_nothing_trades_until_the_average_exists_then_the_rule_holds_and_pays_fees() -> None:
-    found = validate.run(prices({"SPUS": 40.0, "HLAL": 50.0}), 200, 5)
+    found = validate.run(prices({"SPUS": 40.0, "HLAL": 50.0}), 200, 5, legacy=True)
     equity = [value for _, value in found["equity"]]
     assert len(equity) == 400
     assert all(value == validate.CASH for value in equity[:199])
@@ -28,7 +29,7 @@ def test_nothing_trades_until_the_average_exists_then_the_rule_holds_and_pays_fe
 
 
 def test_a_coin_trades_in_fractions() -> None:
-    found = validate.run(prices({"BTC/USD": 20_000.0}, days=300), 200, 25)
+    found = validate.run(prices({"BTC/USD": 20_000.0}, days=300), 200, 25, legacy=True)
     assert found["fills"] > 0
     assert found["equity"][-1][1] != validate.CASH
 
@@ -71,3 +72,20 @@ def test_parity_insufficient_overlap_is_unknown_not_zero() -> None:
     )
     assert result["days"] == 0
     assert result["max_daily_return_diff"] is None
+
+
+def test_recorded_bar_path_requires_ohlcv_and_availability() -> None:
+    fixture = prices({"SPUS": 40.0}, days=40)
+    with pytest.raises(ValueError, match="Blocked by data"):
+        validate.run(fixture, 10, 5)
+    fixture["high"] = fixture[["open", "close"]].max(axis=1) * 1.01
+    fixture["low"] = fixture[["open", "close"]].min(axis=1) * 0.99
+    fixture["volume"] = 100_000
+    fixture["close_at"] = fixture["date"] + "T21:00:00Z"
+    fixture["available_at"] = fixture["date"] + "T21:01:00Z"
+    result = validate.run(fixture, 10, 5)
+    assert result["trading_eligible"] is False
+    assert result["execution_assumptions"].startswith("recorded OHLCV")
+    fixture.loc[0, "available_at"] = "2020-01-01T00:00:00Z"
+    with pytest.raises(ValueError, match="availability"):
+        validate.run(fixture, 10, 5)

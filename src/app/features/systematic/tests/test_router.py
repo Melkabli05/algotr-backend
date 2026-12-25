@@ -46,7 +46,7 @@ def test_the_overview_has_everything_the_dashboard_shows(
     automation.configure(AutomationConfig(strategies=["halal-etf-trend"]))
     body = client.get("/systematic/overview").json()
     assert body["status"]["config"]["mode"] == "off"
-    assert [s["active"] for s in body["strategies"]] == [False, False, True, False, False]
+    assert [s["active"] for s in body["strategies"]] == [False, False, True, False, False, False]
     first = body["strategies"][0]["research"]
     assert first["metrics"]["total_return"] > 0
     assert len(first["checks"]) == 5
@@ -187,6 +187,7 @@ def test_running_the_lab_returns_every_family_and_is_remembered(
         "btc-trend-200",
         "halal-etf-trend",
         "halal-multi-trend",
+        "multi-asset-etf-trend-research",
         "halal-etf-rotation",
     }
     first = result["families"][0]

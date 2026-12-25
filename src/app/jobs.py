@@ -219,6 +219,7 @@ def materialize_panel(args: argparse.Namespace) -> Path:
         benchmark=args.benchmark,
         horizon=args.horizon,
         provenance=args.provenance,
+        regime_features=args.regime_features,
         fundamentals=(
             pd.read_csv(args.fundamentals, dtype={"security_id": str})
             if args.fundamentals
@@ -309,6 +310,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     panel.add_argument("--horizon", type=int, choices=(1, 5, 21), default=5)
     panel.add_argument("--provenance", required=True)
     panel.add_argument("--results", type=Path, default=RESULTS)
+    panel.add_argument("--regime-features", action="store_true")
     news = commands.add_parser("news-backfill", help="Fetch and score past headlines")
     news.add_argument("--since", type=date.fromisoformat, default=date(2020, 5, 1))
     commands.add_parser(

@@ -120,7 +120,7 @@ def test_remaining_ecosystem_and_audit_report_routes(
     monkeypatch.setattr(history, "cached_prices", lambda s, c, names: prices)
     monkeypatch.setattr(history, "cached_closes", lambda s, c, names: prices.closes)
 
-    # 1. Research Factory auto-archives rejected strategy into Strategy Graveyard.
+    # 1. Missing PBO evidence is inconclusive, not a rejected experiment to archive.
     rf = client.post(
         "/intelligence/research-factory",
         json={
@@ -132,15 +132,16 @@ def test_remaining_ecosystem_and_audit_report_routes(
     assert rf.status_code == 200
     rf_body = rf.json()
     assert rf_body["approved"] is False
-    assert rf_body["archived_graveyard_id"] is not None
+    assert rf_body["verdict"] == "inconclusive"
+    assert rf_body["archived_graveyard_id"] is None
 
-    # Second run sees prior graveyard hit.
+    # Second run must not see a fabricated graveyard hit.
     rf2 = client.post(
         "/intelligence/research-factory",
         json={"strategy_name": "halal-etf-trend"},
     )
     assert rf2.status_code == 200
-    assert rf2.json()["prior_graveyard_hits"] >= 1
+    assert rf2.json()["prior_graveyard_hits"] == 0
 
     # 2. Event study route.
     evt_dates = [prices.closes.index[idx].date().isoformat() for idx in (100, 160, 220, 280, 340)]

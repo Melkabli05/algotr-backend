@@ -56,7 +56,11 @@ The panel CSV and adjacent JSON manifest include canonical input hashes, output 
 schema version, horizon, provenance and row count. When supplied, the manifest is
 checked against the exact CSV bytes and challenger configuration. Panel challengers
 now report matched momentum rank-IC comparison where the 21-session return is available.
-These are prediction metrics, not tradable portfolio returns.
+These are prediction metrics, not tradable portfolio returns. Optional
+`ai-panel --regime-features` reuses the existing HMM/GARCH engine on the last
+252 benchmark sessions available at each decision (at least 120 complete sessions);
+probabilities, uncertainty, trend and volatility percentile are emitted as features.
+Missing history stays missing. This can be computationally expensive.
 
 For an automated like-for-like report, substitute `ai-benchmark` for
 `ai-challenger elastic-net` with the same arguments. The suite requires the
@@ -78,8 +82,10 @@ The fixed shrinkage intensity is not the Ledoit–Wolf optimal estimator.
 The legacy open/close replay now uses a cash account rather than a unit-leverage margin
 account. Buy quantity is bounded by available cash including fees, with a price-capped IOC
 order; sells cannot exceed holdings. This changes the simulation's timing and fill
-assumptions, so it is not a next-open execution parity claim. The legacy replay still
-assumes a bar range and volume, explicitly labeled in the result. Missing overlap in the
+assumptions, so it is not a next-open execution parity claim. The replay now requires recorded OHLCV and explicit close/availability timestamps
+by default (`date,symbol,open,high,low,close,volume,close_at,available_at`).
+Only the explicit `--legacy-open-close` fixture diagnostic assumes bar range and
+volume, labeled in the result. Missing overlap in the
 parity statistic returns null rather than a misleading perfect zero. Real OHLCV/quotes,
 venue timestamps, settlement and observed fees/fills are needed for execution calibration.
 
@@ -91,6 +97,9 @@ venue timestamps, settlement and observed fees/fills are needed for execution ca
   Journal of Portfolio Management (2004): covariance estimation error motivates shrinkage.
 - NautilusTrader, [fill models](https://nautilustrader.io/docs/latest/concepts/backtesting/fill-models/):
   historical replay requires explicit simulated liquidity and fill assumptions.
+
+FinRL's [research framework paper](https://arxiv.org/abs/2111.09395) motivates comparing
+policies under consistent frictions and chronological evaluation.
 
 No real historic dataset, delisting outcome feed, historical eligibility archive or
 broker execution sample is bundled; fixture tests establish software behavior only.

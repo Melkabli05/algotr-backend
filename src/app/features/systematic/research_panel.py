@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from app.quant import regime_engine
+
 
 @dataclass(frozen=True)
 class Panel:
@@ -42,6 +44,7 @@ def build_panel(
     provenance: str,
     fundamentals: pd.DataFrame | None = None,
     fundamental_ttl_days: int = 450,
+    regime_features: bool = False,
 ) -> Panel:
     """One row per historically eligible security/decision; never drop missing labels.
 
@@ -125,6 +128,37 @@ def build_panel(
         market_history = index.iloc[:entry]
         market_history = market_history.loc[market_history["available_at"] <= decision]
         market_return = index.iloc[exit_]["open"] / index.iloc[entry]["open"] - 1
+        regime_columns: dict[str, float] = {}
+        if regime_features:
+            regime_columns = dict.fromkeys(
+                (
+                    "feature_regime_trending",
+                    "feature_regime_ranging",
+                    "feature_regime_volatile",
+                    "feature_regime_uncertainty",
+                    "feature_regime_trend",
+                    "feature_regime_volatility_percentile",
+                ),
+                float("nan"),
+            )
+            # Reuse the causal production research engine, but only on the benchmark
+            # history available at this decision. Do not compress missing sessions.
+            history_slice = market_history["close"].reindex(calendar[:entry]).iloc[-252:]
+            if len(history_slice) >= regime_engine.MIN_HMM_OBS and history_slice.notna().all():
+                regime = regime_engine.detect_regime(history_slice)
+                regime_columns.update(
+                    {
+                        f"feature_regime_{name}": float(probability)
+                        for name, probability in regime.probabilities.items()
+                    }
+                )
+                regime_columns.update(
+                    {
+                        "feature_regime_uncertainty": regime.uncertainty,
+                        "feature_regime_trend": regime.trend_strength,
+                        "feature_regime_volatility_percentile": regime.volatility_percentile,
+                    }
+                )
         for member in snapshot.loc[snapshot["eligible"]].itertuples(index=False):
             security = member.security_id
             series = by_security.get(security)
@@ -169,6 +203,7 @@ def build_panel(
                     .iloc[-1]
                 ),
             }
+            row.update(regime_columns)
             for name in feature_names:
                 row[name] = np.nan
             if security in fundamental_groups:
@@ -194,6 +229,7 @@ def build_panel(
             "benchmark": benchmark,
             "horizon_sessions": horizon,
             "fundamental_ttl_days": fundamental_ttl_days,
+            "regime_features": regime_engine.MODEL_VERSION if regime_features else None,
             "source_sha256": hashes,
             "panel_sha256": _hash(frame),
             "decisions": int(frame["decision_at"].nunique()),

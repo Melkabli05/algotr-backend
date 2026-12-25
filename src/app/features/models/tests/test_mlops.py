@@ -225,6 +225,7 @@ def test_the_nightly_job_records_and_halts_a_strategy_whose_replay_differs(
     assert {row.metric for row in rows} == {
         "replay_divergence",
         "rolling_sharpe_30d",
+        "page_hinkley_decay",
         "psi",
         "ks",
         "adwin",

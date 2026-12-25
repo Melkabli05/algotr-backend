@@ -22,7 +22,24 @@ logger = logging.getLogger(__name__)
 
 MODEL_DIR = Path("data/models/finbert")
 REPO = "ProsusAI/finbert"
+NONCOMMERCIAL_REPOS = frozenset({"ProsusAI/finbert"})
 REVISION = "0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031"
+
+
+def assert_model_license(
+    repo: str,
+    *,
+    environment: str,
+    allow_noncommercial: bool = False,
+) -> None:
+    """Refuse non-commercial sentiment weights (e.g. CC BY-NC-SA 4.0) in production."""
+    if environment == "production" and repo in NONCOMMERCIAL_REPOS and not allow_noncommercial:
+        raise RuntimeError(
+            f"{repo} weights are CC BY-NC-SA 4.0 (non-commercial) and cannot run in production; "
+            "set SENTIMENT_MODEL_REPO to a commercially licensed model."
+        )
+
+
 MODEL = f"{REPO}@{REVISION[:7]}"
 FALLBACK_BELOW = 0.8
 CHUNK = 2000

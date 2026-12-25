@@ -349,6 +349,9 @@ def nightly(
         series = sources.returns(name)
         if series is not None:
             findings.extend(statistical(name, series[0], series[1], sharpe_floor))
+            ph = page_hinkley(name, series[0])
+            if ph is not None:
+                findings.append(ph)
             expected = None if sources.expected_sharpe is None else sources.expected_sharpe(name)
             if expected is not None:
                 findings.extend(sharpe_band(name, series[0], series[1], expected))

@@ -423,6 +423,9 @@ class CommandStrategy(Strategy):
             return None
         if halted:
             return f"Trading is halted: {why or 'kill switch'}"
+        stopped = breakers.stopped(connection)
+        if stopped is not None:
+            return f"Trading is halted by breaker: {stopped}"
         symbol = payload["symbol"]
         found = commands.verdict(connection, symbol)
         if found is None:

@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     allow_ws_query_token: bool = False
     legacy_order_desks: bool = False
     event_transport: Literal["postgres", "redis_streams"] = "postgres"
+    sentiment_model_repo: str = "ProsusAI/finbert"
+    allow_noncommercial_models: bool = False
     sec_contact: str | None = None
     smtp_host: str | None = None
     smtp_port: int = 587

@@ -21,6 +21,7 @@ order_commands = sa.Table(
     sa.Column("claimed_by", sa.String(64)),
     sa.Column("claimed_at", sa.DateTime(timezone=True)),
     sa.Column("client_order_id", sa.String(64), unique=True),
+    sa.Column("idempotency_key", sa.String(128), unique=True),
     sa.Column("result", JSONB),
     sa.Column("error", sa.Text),
     sa.CheckConstraint(f"kind in {COMMAND_KINDS}", name="command_kind"),
@@ -428,6 +429,14 @@ for _name in ("alpha_factors", "sentiment_cache", "obi_metrics"):
         sa.Column("quality_flags", sa.Integer, nullable=False, server_default="0"),
         sa.Column(
             "knowledge_ts", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Index(
+            f"{_name}_pit_idx",
+            "feature",
+            "version",
+            "symbol",
+            sa.desc("knowledge_ts"),
+            sa.desc("time"),
         ),
         schema=PLATFORM,
     )

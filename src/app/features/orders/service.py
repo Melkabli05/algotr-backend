@@ -21,9 +21,10 @@ from alpaca.trading.requests import (
 )
 from alpaca.trading.requests import OrderRequest as BrokerOrder
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
 
 from app.bridge import commands, node_state
-from app.bridge.commands import Source
+from app.bridge.commands import Command, Source
 from app.bridge.node_state import NodeOrder
 from app.features.orders import rules
 from app.features.orders.schemas import (
@@ -83,6 +84,8 @@ class OrderNotFoundError(LookupError):
 class UnsupportedOrderError(ValueError):
     """Raised when the trading node cannot build the order."""
 
+    code: str = "UNSUPPORTED_ORDER"
+
 
 class AlgoRefusedError(ValueError):
     """Raised when an algorithm order cannot be planned as asked."""
@@ -131,18 +134,19 @@ def node_note(connection: Connection) -> str | None:
     return None if node_state.health(connection).up else QUEUED
 
 
-def place(connection: Connection, payload: dict[str, Any], source: Source = "manual") -> Order:
-    """Write the order as a command for the trading node; it reaches Alpaca only from there."""
-    reason = commands.unsupported(payload)
-    if reason is not None:
-        raise UnsupportedOrderError(reason)
-    command = commands.submit(connection, "submit", payload, source)
+def command_to_order(connection: Connection, command: Command) -> Order:
+    """Project a queued submit command into the platform Order shape (or its live node row)."""
+    if command.client_order_id is not None:
+        existing = node_state.order(connection, command.client_order_id)
+        if existing is not None:
+            return to_order(existing)
+    payload = command.payload
     return Order(
         id=command.client_order_id or str(command.id),
         client_order_id=command.client_order_id,
-        symbol=payload["symbol"],
-        side=payload["side"],
-        type=payload.get("type", "market"),
+        symbol=str(payload["symbol"]),
+        side=str(payload["side"]),
+        type=str(payload.get("type", "market")),
         status="pending_new",
         qty=float(payload["qty"]),
         filled_qty=0.0,
@@ -152,9 +156,47 @@ def place(connection: Connection, payload: dict[str, Any], source: Source = "man
         time_in_force=payload.get("time_in_force"),
         limit_price=payload.get("limit_price"),
         stop_price=payload.get("stop_price"),
-        order_class=payload.get("order_class") or "simple",
+        order_class=str(payload.get("order_class") or "simple"),
         note=node_note(connection),
     )
+
+
+def place(
+    connection: Connection,
+    payload: dict[str, Any],
+    source: Source = "manual",
+    *,
+    idempotency_key: str | None = None,
+) -> Order:
+    """Write the order as a command for the trading node; it reaches Alpaca only from there.
+
+    When `idempotency_key` is supplied, a retried request returns the previously accepted order
+    instead of queueing a duplicate command.
+    """
+    reason = commands.unsupported(payload)
+    if reason is not None:
+        raise UnsupportedOrderError(reason)
+    if idempotency_key is not None:
+        existing = commands.by_idempotency_key(connection, idempotency_key)
+        if existing is not None:
+            return command_to_order(connection, existing)
+    try:
+        with connection.begin_nested():
+            command = commands.submit(
+                connection,
+                "submit",
+                payload,
+                source,
+                idempotency_key=idempotency_key,
+            )
+    except IntegrityError:
+        if idempotency_key is None:
+            raise
+        existing = commands.by_idempotency_key(connection, idempotency_key)
+        if existing is None:
+            raise
+        return command_to_order(connection, existing)
+    return command_to_order(connection, command)
 
 
 def node_order(connection: Connection, order_id: str) -> NodeOrder:

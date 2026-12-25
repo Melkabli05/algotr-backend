@@ -1,0 +1,96 @@
+import hmac
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
+from typing import Any
+from urllib.parse import parse_qs
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from app.core.settings import get_settings
+
+PUBLIC_PATHS = frozenset({"/health", "/metrics"})
+BEARER_PREFIX = "bearer "
+
+Scope = MutableMapping[str, Any]
+Message = MutableMapping[str, Any]
+Receive = Callable[[], Awaitable[Message]]
+Send = Callable[[Message], Awaitable[None]]
+ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
+
+
+def _bearer_from_headers(headers: Iterable[tuple[bytes, bytes]]) -> str | None:
+    for raw_name, raw_value in headers:
+        if raw_name.lower() == b"authorization":
+            value = raw_value.decode("latin-1").strip()
+            if value.lower().startswith(BEARER_PREFIX):
+                token = value[len(BEARER_PREFIX) :].strip()
+                return token or None
+            return None
+    return None
+
+
+def _token_from_query(query_string: bytes) -> str | None:
+    if not query_string:
+        return None
+    values = parse_qs(query_string.decode("latin-1")).get("token")
+    if not values:
+        return None
+    token = values[0].strip()
+    return token or None
+
+
+class BearerAuthMiddleware:
+    """Optional timing-safe Bearer authentication for HTTP and WebSocket routes.
+
+    Inactive when `API_AUTH_TOKEN` is unset so local development works out of the box; when
+    configured, protects all routes except `/health`, `/metrics`, and CORS `OPTIONS` preflights.
+    """
+
+    def __init__(self, app: ASGIApp, token_provider: Callable[[], str | None]) -> None:
+        self.app = app
+        self.token_provider = token_provider
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        expected = self.token_provider()
+        if not expected:
+            await self.app(scope, receive, send)
+            return
+
+        kind = scope.get("type")
+        if kind == "http":
+            method = str(scope.get("method", "")).upper()
+            path = str(scope.get("path", ""))
+            if method == "OPTIONS" or path in PUBLIC_PATHS:
+                await self.app(scope, receive, send)
+                return
+            provided = _bearer_from_headers(scope.get("headers", ()))
+            if provided is None or not hmac.compare_digest(provided, expected):
+                response = JSONResponse(
+                    {"detail": "Unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                await response(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+
+        if kind == "websocket":
+            provided = _bearer_from_headers(scope.get("headers", ())) or _token_from_query(
+                bytes(scope.get("query_string", b""))
+            )
+            if provided is None or not hmac.compare_digest(provided, expected):
+                await send({"type": "websocket.close", "code": 4401})
+                return
+            await self.app(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
+
+
+def install_bearer_auth(
+    app: FastAPI, token_provider: Callable[[], str | None] | None = None
+) -> None:
+    """Attach optional Bearer token enforcement (enabled whenever `API_AUTH_TOKEN` is set)."""
+    provider = token_provider or (lambda: get_settings().api_auth_token)
+    app.add_middleware(BearerAuthMiddleware, token_provider=provider)

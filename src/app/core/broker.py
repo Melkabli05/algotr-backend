@@ -13,17 +13,28 @@ from urllib3.util import Retry
 from app.core.settings import Settings, get_settings
 
 DATA_TIMEOUT = 60.0
+TRADING_TIMEOUT: tuple[float, float] = (5.0, 20.0)
 DATA_RETRIES = Retry(
     total=3,
     backoff_factor=1.0,
-    status_forcelist=(502, 503),
+    status_forcelist=(429, 502, 503, 504),
     allowed_methods=("GET",),
+    respect_retry_after_header=True,
     raise_on_status=False,
 )
 
 
 class TimeoutAdapter(HTTPAdapter):
     """Gives every request a timeout, which `requests` never does on its own."""
+
+    def __init__(
+        self,
+        *args: object,
+        timeout: float | tuple[float, float] = DATA_TIMEOUT,
+        **kwargs: object,
+    ) -> None:
+        self.default_timeout = timeout
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
 
     def send(
         self,
@@ -34,7 +45,7 @@ class TimeoutAdapter(HTTPAdapter):
         cert: str | tuple[str, str] | None = None,
         proxies: dict[str, str] | None = None,
     ) -> Response:
-        return super().send(request, stream, timeout or DATA_TIMEOUT, verify, cert, proxies)
+        return super().send(request, stream, timeout or self.default_timeout, verify, cert, proxies)
 
 
 def hardened[C: StockHistoricalDataClient | CryptoHistoricalDataClient | NewsClient](
@@ -47,13 +58,16 @@ def hardened[C: StockHistoricalDataClient | CryptoHistoricalDataClient | NewsCli
 
 @lru_cache
 def get_trading_client() -> TradingClient:
+    """Trading client with strict connect/read timeouts and zero automatic retries."""
     settings = get_settings()
-    return TradingClient(
+    client = TradingClient(
         settings.alpaca_api_key,
         settings.alpaca_api_secret,
         paper=settings.alpaca_paper,
         raw_data=True,
     )
+    client._session.mount("https://", TimeoutAdapter(timeout=TRADING_TIMEOUT, max_retries=0))
+    return client
 
 
 Trading = Annotated[TradingClient, Depends(get_trading_client)]

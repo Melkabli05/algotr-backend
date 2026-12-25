@@ -13,6 +13,7 @@ from app import watch
 from app.activity import router as activity_router
 from app.bridge import node_state
 from app.bridge.fanout import MARKET, WATCH, PostgresFanout, announce
+from app.core.auth import install_bearer_auth
 from app.core.broker import (
     get_crypto_data_client,
     get_news_client,
@@ -350,6 +351,7 @@ app.state.timing = Timing()
 app.state.probe = Probe()
 app.middleware("http")(time_requests)
 
+install_bearer_auth(app)
 allow_origins(app, get_settings().cors_origins)
 
 install_error_handlers(app)

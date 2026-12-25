@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     ai_agents: bool = False
     auto_fetch_models: bool = True
     cors_origins: list[str] = []
+    api_auth_token: str | None = None
     sec_contact: str | None = None
     smtp_host: str | None = None
     smtp_port: int = 587

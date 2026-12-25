@@ -1,14 +1,37 @@
+import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Response, status
+from fastapi import APIRouter, Depends, Path, Request, Response, status
 
+from app.core import audit
 from app.core.broker import Trading
+from app.core.database import transaction
 from app.core.settings import Settings, get_settings
 from app.core.types import Symbol
 from app.features.portfolio import service
 from app.features.portfolio.schemas import Account, EquityPoint, Period, Position
 
 router = APIRouter(tags=["portfolio"])
+logger = logging.getLogger(__name__)
+
+
+def _audit_close(request: Request, symbol: str, command_id: str) -> None:
+    """Record position close attempts in the hash-chained audit trail without blocking execution."""
+    try:
+        shared: audit.AuditLog | None = getattr(request.app.state, "audit", None)
+        log = shared or audit.AuditLog(audit.AUDIT_PATH)
+        log.record(
+            "order",
+            {
+                "action": "close-position",
+                "request": {"symbol": symbol},
+                "outcome": "accepted",
+                "reason": None,
+                "result": {"id": command_id, "status": "pending_new"},
+            },
+        )
+    except Exception:
+        logger.exception("Could not write the close-position audit entry")
 
 
 @router.get("/account")
@@ -23,8 +46,11 @@ def read_positions(trading: Trading) -> list[Position]:
 
 
 @router.delete("/positions/{symbol:path}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_position(trading: Trading, symbol: Annotated[Symbol, Path()]) -> Response:
-    service.close_position(trading, symbol)
+def delete_position(request: Request, symbol: Annotated[Symbol, Path()]) -> Response:
+    """Queue a position close through the trading node so open orders are canceled and audited."""
+    with transaction() as connection:
+        command = service.close_position(connection, symbol)
+    _audit_close(request, symbol, command.client_order_id or str(command.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

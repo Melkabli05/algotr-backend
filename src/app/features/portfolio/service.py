@@ -1,6 +1,9 @@
 from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import GetPortfolioHistoryRequest
+from sqlalchemy.engine import Connection
 
+from app.bridge import commands
+from app.bridge.commands import Command, Source
 from app.features.portfolio.schemas import (
     Account,
     EquityPoint,
@@ -20,8 +23,9 @@ def list_positions(trading: TradingClient) -> list[Position]:
     return [Position.model_validate(position) for position in trading.get_all_positions()]
 
 
-def close_position(trading: TradingClient, symbol: str) -> None:
-    trading.close_position(symbol)
+def close_position(connection: Connection, symbol: str, source: Source = "manual") -> Command:
+    """Queue a close_position command so the trading node cancels open orders and closes safely."""
+    return commands.submit(connection, "close_position", {"symbol": symbol}, source)
 
 
 def get_equity_history(trading: TradingClient, period: Period) -> list[EquityPoint]:

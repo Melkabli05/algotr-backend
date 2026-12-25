@@ -1,12 +1,12 @@
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from alpaca.data.historical.news import NewsClient
 from alpaca.data.requests import NewsRequest
@@ -217,11 +217,83 @@ class NewsStore:
         with closing(self.connect()) as connection:
             return int(connection.execute("SELECT COUNT(*) FROM articles").fetchone()[0])
 
+    def high_severity(self, members: Collection[str]) -> list[dict[str, Any]]:
+        if not members:
+            return []
+        with closing(self.connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                "SELECT t.symbol AS symbol, a.created AS created, a.tags AS tags, a.kind AS kind, "
+                "a.direction AS direction, a.severity AS severity, a.label AS label "
+                "FROM articles a JOIN tagged t ON t.article = a.id "
+                "WHERE a.severity = 'high' AND t.symbol IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(members)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def scored_headlines(
+        self, model: str, symbols: Sequence[str], start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        if not symbols:
+            return []
+        with closing(self.connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            try:
+                rows = connection.execute(
+                    "SELECT DISTINCT a.id, a.created, c.score, c.risk, c.uncertainty "
+                    "FROM tagged t "
+                    "JOIN articles a ON a.id = t.article "
+                    "JOIN article_sentiment s ON s.article = a.id "
+                    "JOIN sentiment_cache c ON c.text_hash = s.text_hash AND c.model = ? "
+                    "WHERE t.symbol IN (SELECT value FROM json_each(?)) "
+                    "AND a.created >= ? AND a.created < ?",
+                    (model, json.dumps(list(symbols)), start.isoformat(), end.isoformat()),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        return [dict(row) for row in rows]
+
+    def sentiment_gate_tau(self, model: str) -> float | None:
+        with closing(self.connect()) as connection:
+            try:
+                row = connection.execute(
+                    "SELECT tau FROM sentiment_gate WHERE model = ?", (model,)
+                ).fetchone()
+            except sqlite3.OperationalError:
+                return None
+        return None if row is None else float(row[0])
+
+
+class NewsRepository(Protocol):
+    """Common interface implemented by SQLite `NewsStore` and `PostgresNewsRepository`."""
+
+    def add(self, articles: Iterable[dict[str, Any]]) -> int: ...
+
+    def retype(self) -> None: ...
+
+    def latest(self) -> datetime | None: ...
+
+    def untracked(self, symbols: Sequence[str]) -> list[str]: ...
+
+    def track(self, symbols: Iterable[str], now: datetime) -> None: ...
+
+    def of(self, symbols: Sequence[str], since: datetime) -> dict[str, list[Headline]]: ...
+
+    def count(self) -> int: ...
+
+    def high_severity(self, members: Collection[str]) -> list[dict[str, Any]]: ...
+
+    def scored_headlines(
+        self, model: str, symbols: Sequence[str], start: datetime, end: datetime
+    ) -> list[dict[str, Any]]: ...
+
+    def sentiment_gate_tau(self, model: str) -> float | None: ...
+
 
 class NewsFeed:
     """Keeps the store current for the symbols being followed."""
 
-    def __init__(self, client: NewsClient, store: NewsStore) -> None:
+    def __init__(self, client: NewsClient, store: NewsRepository) -> None:
         self.client = client
         self.store = store
 

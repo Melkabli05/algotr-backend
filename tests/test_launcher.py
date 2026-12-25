@@ -23,10 +23,11 @@ def test_finrl_setup_creates_the_sidecar_environment_then_installs_into_it() -> 
     assert (ROOT / "finrl_sidecar" / "requirements.txt").exists()
 
 
-def test_setup_fetches_both_models() -> None:
+def test_setup_fetches_finbert_without_kronos() -> None:
     plan = dry_run("setup").splitlines()
 
     assert [" ".join(line.split()[2:4]) for line in plan][-1] == (
-        "finrl_sidecar/.venv/bin/python finrl_sidecar/fetch_kronos.py"
+        "finrl_sidecar/.venv/bin/python finrl_sidecar/fetch_finbert.py"
     )
-    assert any("fetch_finbert.py" in line for line in plan)
+    assert not any("fetch_kronos.py" in line for line in plan)
+    assert any("fetch_kronos.py" in line for line in dry_run("kronos-setup").splitlines())

@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 import numpy as np
 import pandas as pd
@@ -16,13 +16,30 @@ from pydantic import BaseModel
 from app.core import sidecar
 from app.features.scanner import headlines
 from app.features.scanner.headlines import Event
-from app.features.scanner.news import Headline, NewsStore, Sentiment
+from app.features.scanner.news import Headline, NewsRepository, NewsStore, Sentiment
 
 logger = logging.getLogger(__name__)
 
 MODEL_DIR = Path("data/models/finbert")
 REPO = "ProsusAI/finbert"
+NONCOMMERCIAL_REPOS = frozenset({"ProsusAI/finbert"})
 REVISION = "0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031"
+
+
+def assert_model_license(
+    repo: str,
+    *,
+    environment: str,
+    allow_noncommercial: bool = False,
+) -> None:
+    """Refuse non-commercial sentiment weights (e.g. CC BY-NC-SA 4.0) in production."""
+    if environment == "production" and repo in NONCOMMERCIAL_REPOS and not allow_noncommercial:
+        raise RuntimeError(
+            f"{repo} weights are CC BY-NC-SA 4.0 (non-commercial) and cannot run in production; "
+            "set SENTIMENT_MODEL_REPO to a commercially licensed model."
+        )
+
+
 MODEL = f"{REPO}@{REVISION[:7]}"
 FALLBACK_BELOW = 0.8
 CHUNK = 2000
@@ -230,15 +247,15 @@ class SentimentStore:
             )
 
     def calibrate(self, now: datetime, model: str = MODEL) -> float | None:
-        """The gate's threshold: the spread below which OPEN_RATE of all measured headlines
-        fall, so the gate opens for about a third of them (Ngo et al., UG-CPPO)."""
+        """The gate's threshold: the spread below which OPEN_RATE of past measured headlines
+        (processed <= now) fall, avoiding look-ahead threshold leakage into historical tests."""
         with closing(self.connect()) as connection, connection:
             values = [
                 row[0]
                 for row in connection.execute(
                     "SELECT uncertainty FROM sentiment_cache "
-                    "WHERE model = ? AND uncertainty IS NOT NULL",
-                    (model,),
+                    "WHERE model = ? AND uncertainty IS NOT NULL AND processed <= ?",
+                    (model, now.isoformat()),
                 )
             ]
             if len(values) < MIN_GATE_SAMPLE:
@@ -294,17 +311,45 @@ def row_to_sentiment(row: sqlite3.Row) -> Sentiment:
     )
 
 
+class SentimentRepository(Protocol):
+    """Common interface implemented by SQLite `SentimentStore` and `PostgresSentimentStore`."""
+
+    def unscored(self, limit: int) -> list[tuple[int, str]]: ...
+
+    def cached(self, hashes: Collection[str], model: str) -> dict[str, Sentiment]: ...
+
+    def add(self, records: list[Sentiment]) -> None: ...
+
+    def unmeasured(self, limit: int, model: str = MODEL) -> list[tuple[str, str]]: ...
+
+    def measured(self, spreads: dict[str, float], model: str = MODEL) -> None: ...
+
+    def calibrate(self, now: datetime, model: str = MODEL) -> float | None: ...
+
+    def gate(self, model: str = MODEL) -> float | None: ...
+
+    def link(self, links: dict[int, str]) -> None: ...
+
+    def counts(self, model: str) -> tuple[int, int, float | None, datetime | None]: ...
+
+
 class Scorer:
     """Gives every headline a sentiment record, scoring each distinct text once."""
 
     def __init__(
         self,
-        news: NewsStore,
+        news: NewsRepository | None = None,
         classify: Classify = finbert,
         usable: Callable[[], bool] = ready,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        store: SentimentRepository | None = None,
     ) -> None:
-        self.store = SentimentStore(news)
+        if store is not None:
+            self.store: SentimentRepository = store
+        elif isinstance(news, NewsStore):
+            self.store = SentimentStore(news)
+        else:
+            raise ValueError("Provide either a SQLite NewsStore or an explicit SentimentRepository")
         self.classify = classify
         self.usable = usable
         self.clock = clock

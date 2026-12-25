@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self
@@ -15,6 +15,7 @@ from app.core.agents import ENSEMBLE
 from app.core.tables import arbiter_runs, autopilot, strategy_targets
 from app.features.models import health
 from trading_node import metrics
+from trading_node.actors.breaker_guard import NodeBreakerGuard
 from trading_node.alpaca_adapter.constants import ALPACA_VENUE
 from trading_node.alpaca_adapter.parsing import USD, instrument_id_of, symbol_of
 from trading_node.arbiter import (
@@ -117,12 +118,21 @@ class PortfolioArbiter(DataActor):
         engine: Engine,
         limits: Callable[[], Limits],
         sector_of: Callable[[str], str],
+        *,
+        breaker_guard: NodeBreakerGuard | None = None,
+        etf_holdings: Mapping[str, Mapping[str, float]] | None = None,
+        max_single_name: float | None = None,
+        last_feed_at: Callable[[], datetime | None] | None = None,
     ) -> None:
         super().__init__(DataActorConfig(actor_id=ActorId("PortfolioArbiter-001")))
         self.writer = writer
         self.engine = engine
         self.limits = limits
         self.sector_of = sector_of
+        self.breaker_guard = breaker_guard
+        self.etf_holdings = etf_holdings
+        self.max_single_name = max_single_name
+        self.last_feed_at = last_feed_at
         self.targets: dict[str, StrategyTarget] = {}
         self.shadow: ShadowExecutionClient | None = None
         self.last: Arbitration | None = None
@@ -219,11 +229,34 @@ class PortfolioArbiter(DataActor):
         if settings is None or settings.mode == "off":
             return None
         everyone = targets
-        targets = [] if stopped else [t for t in targets if t.strategy not in paused]
-        targets, drift_notes = screen(targets, blocked, factors)
         managed = set(settings.managed or [])
         equity, held, prices = self.account(everyone, managed)
-        result = arbitrate(targets, self.limits(), self.sector_of, equity, held, prices, cut)
+        guard_notes: list[str] = []
+        if self.breaker_guard is not None:
+            tripped = self.breaker_guard.evaluate(equity, now)
+            if self.last_feed_at is not None:
+                feed_ts = self.last_feed_at()
+                if feed_ts is not None:
+                    tripped.extend(self.breaker_guard.check_stale_feed(feed_ts, now))
+            if tripped:
+                guard_notes.extend(tripped)
+                with self.engine.connect() as connection:
+                    stopped = breakers.stopped(connection)
+                    cut = BREAKER_CUT if breakers.portfolio_cut(connection) else 1.0
+        targets = [] if stopped else [t for t in everyone if t.strategy not in paused]
+        targets, drift_notes = screen(targets, blocked, factors)
+        result = arbitrate(
+            targets,
+            self.limits(),
+            self.sector_of,
+            equity,
+            held,
+            prices,
+            cut,
+            etf_holdings=self.etf_holdings,
+            max_single_name=self.max_single_name,
+        )
+        result.notes.extend(guard_notes)
         if stopped:
             result.notes.append(f"{stopped}; nothing is held")
         for name in sorted(paused):
@@ -238,6 +271,20 @@ class PortfolioArbiter(DataActor):
         with self.engine.begin() as connection:
             command_id = None
             if trades:
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+                reserved = sum(
+                    float(cmd.payload.get("qty") or 0.0)
+                    * float(
+                        cmd.payload.get("limit_price")
+                        or prices.get(str(cmd.payload.get("symbol", "")), 0.0)
+                    )
+                    for cmd in pending
+                )
+                if reserved > 0.0:
+                    result.notes.append(
+                        f"Reserved ${reserved:,.2f} for {len(pending)} pending buy command(s)"
+                    )
                 expires = datetime.now(UTC) + EXPIRES
                 payload = {
                     "orders": result.orders,

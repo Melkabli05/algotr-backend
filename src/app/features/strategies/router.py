@@ -62,7 +62,7 @@ def get_store(screen: Annotated[Screen, Depends(get_screen)]) -> StrategyStore:
 
 Store = Annotated[StrategyStore, Depends(get_store)]
 Selected = Annotated[set[str], Depends(get_selected)]
-Trail = Annotated[audit.AuditLog, Depends(trail.log_of)]
+Trail = Annotated[audit.AuditStore, Depends(trail.log_of)]
 Summaries = Annotated[list[ExecutionSummary], Depends(get_summaries)]
 
 

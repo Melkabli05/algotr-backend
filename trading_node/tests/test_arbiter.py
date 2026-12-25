@@ -108,3 +108,18 @@ def test_a_position_placed_by_hand_is_left_alone() -> None:
 
     assert held == {"SPUS": 825.0, "HLAL": 4.0}
     assert {order["symbol"] for order in result.orders} == {"SPUS", "HLAL"}
+
+
+def test_look_through_cap_trims_direct_overlap_with_etf_constituents() -> None:
+    holdings = {"SPUS": {"AAPL": 0.15, "MSFT": 0.10}}
+    weights, notes = constrain(
+        {"SPUS": 0.60, "AAPL": 0.10},
+        LIMITS,
+        sector_of,
+        etf_holdings=holdings,
+        max_single_name=0.15,
+    )
+    # 0.60 * 0.15 = 0.09 inside SPUS + 0.10 direct = 0.19 -> trim 0.04 direct AAPL to 0.06.
+    assert weights["SPUS"] == pytest.approx(0.60)
+    assert weights["AAPL"] == pytest.approx(0.06)
+    assert any("look-through" in note for note in notes)

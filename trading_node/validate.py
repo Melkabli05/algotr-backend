@@ -138,6 +138,47 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
     return result
 
 
+def parity_summary(
+    nautilus_equity: list[list[Any]],
+    vectorized_returns: pd.Series,
+) -> dict[str, float]:
+    """Compare NautilusTrader event-driven equity curve returns with vectorized research returns."""
+    if len(nautilus_equity) < 2:
+        return {
+            "days": 0.0,
+            "max_daily_return_diff": 0.0,
+            "mean_abs_daily_diff": 0.0,
+            "cumulative_return_gap": 0.0,
+        }
+    dates = pd.to_datetime([row[0] for row in nautilus_equity])
+    values = pd.Series([float(row[1]) for row in nautilus_equity], index=dates, dtype=float)
+    nautilus_rets = values.pct_change().dropna()
+    vec = vectorized_returns.copy()
+    idx = pd.DatetimeIndex(vec.index)
+    vec.index = (idx.tz_convert(None) if idx.tz is not None else idx).normalize()
+    aligned = pd.concat(
+        [nautilus_rets.rename("nautilus"), vec.rename("vectorized")],
+        axis=1,
+        join="inner",
+    ).dropna()
+    if len(aligned) < 2:
+        return {
+            "days": float(len(aligned)),
+            "max_daily_return_diff": 0.0,
+            "mean_abs_daily_diff": 0.0,
+            "cumulative_return_gap": 0.0,
+        }
+    diff = (aligned["nautilus"] - aligned["vectorized"]).abs()
+    cum_nautilus = float((1.0 + aligned["nautilus"]).prod() - 1.0)
+    cum_vec = float((1.0 + aligned["vectorized"]).prod() - 1.0)
+    return {
+        "days": float(len(aligned)),
+        "max_daily_return_diff": float(diff.max()),
+        "mean_abs_daily_diff": float(diff.mean()),
+        "cumulative_return_gap": abs(cum_nautilus - cum_vec),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prices", type=Path, required=True, help="CSV: date, symbol, open, close")

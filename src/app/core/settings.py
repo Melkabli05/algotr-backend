@@ -54,6 +54,14 @@ class Settings(BaseSettings):
     ai_agents: bool = False
     auto_fetch_models: bool = True
     cors_origins: list[str] = []
+    environment: Literal["development", "staging", "production"] = "development"
+    api_auth_token: str | None = None
+    allow_ws_query_token: bool = False
+    legacy_order_desks: bool = False
+    event_transport: Literal["postgres", "redis_streams"] = "postgres"
+    state_backend: Literal["local", "postgres"] = "local"
+    sentiment_model_repo: str = "ProsusAI/finbert"
+    allow_noncommercial_models: bool = False
     sec_contact: str | None = None
     smtp_host: str | None = None
     smtp_port: int = 587

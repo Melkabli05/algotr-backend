@@ -93,6 +93,7 @@ class Automation:
         state_path: Path = STATE_PATH,
         warm_cache: bool = False,
         audit_path: Path | None = None,
+        audit_store: audit.AuditStore | None = None,
     ) -> None:
         self.settings = settings
         self.trading = trading
@@ -100,7 +101,7 @@ class Automation:
         self.crypto = crypto
         self.state_path = state_path
         self.warm_cache = warm_cache
-        self.audit = audit.AuditLog(audit_path or audit.AUDIT_PATH)
+        self.audit: audit.AuditStore = audit_store or audit.AuditLog(audit_path or audit.AUDIT_PATH)
         self.scheduler = AsyncIOScheduler(timezone=UTC)
         self.lock = Lock()
         self.state = self._load()

@@ -36,3 +36,26 @@ def test_a_coin_trades_in_fractions() -> None:
 def test_a_commission_cell_is_read_in_either_shape() -> None:
     assert validate.paid(["49.99 USD"]) == 49.99
     assert validate.paid("[1.50 USD]") == 1.5
+
+
+def test_parity_summary_measures_exact_match_and_divergence() -> None:
+    equity = [
+        ["2025-01-01", 100.0],
+        ["2025-01-02", 101.0],
+        ["2025-01-03", 103.02],
+    ]
+    vec_exact = pd.Series(
+        [0.01, 0.02],
+        index=pd.to_datetime(["2025-01-02", "2025-01-03"]),
+    )
+    exact = validate.parity_summary(equity, vec_exact)
+    assert exact["days"] == 2.0
+    assert exact["max_daily_return_diff"] < 1e-12
+    assert exact["cumulative_return_gap"] < 1e-12
+
+    vec_diff = pd.Series(
+        [0.02, 0.01],
+        index=pd.to_datetime(["2025-01-02", "2025-01-03"]),
+    )
+    divergent = validate.parity_summary(equity, vec_diff)
+    assert divergent["max_daily_return_diff"] > 0.009

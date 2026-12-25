@@ -26,8 +26,10 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore")
 ALGORITHMS = ("a2c", "ddpg", "ppo", "sac", "td3")
 AGENT_SETTINGS = {
     "ppo": {"n_steps": 512, "batch_size": 64},
-    "a2c": {"n_steps": 16},
-    "sac": {"learning_starts": 500},
+    # Longer rollout window for lower-variance daily advantage estimates.
+    "a2c": {"n_steps": 64},
+    # 100 warmup steps instead of 500 (which consumed 66% of a 756-bar window).
+    "sac": {"learning_starts": 100},
 }
 
 

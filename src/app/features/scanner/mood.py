@@ -1,26 +1,15 @@
-import json
-import sqlite3
 from collections.abc import Sequence
-from contextlib import closing
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
-from app.features.scanner.news import NewsStore
+from app.features.scanner.news import NewsRepository
 from app.features.scanner.sentiment import MODEL
 
 EXCHANGE = ZoneInfo("America/New_York")
 CLOSE = time(16, 0)
-SCORED = """
-SELECT DISTINCT a.id, a.created, c.score, c.risk, c.uncertainty
-FROM tagged t
-JOIN articles a ON a.id = t.article
-JOIN article_sentiment s ON s.article = a.id
-JOIN sentiment_cache c ON c.text_hash = s.text_hash AND c.model = ?
-WHERE t.symbol IN (SELECT value FROM json_each(?)) AND a.created >= ? AND a.created < ?
-"""
 COLUMNS = ["sentiment", "news_risk", "headlines"]
 
 
@@ -42,31 +31,24 @@ def gate_weights(spread: pd.Series, tau: float | None) -> pd.Series:
     return (1 - values / tau).where(open_, 0.0).clip(lower=0.0).fillna(0.0)
 
 
-def tau_of(news: NewsStore) -> float | None:
-    with closing(news.connect()) as connection:
-        try:
-            row = connection.execute(
-                "SELECT tau FROM sentiment_gate WHERE model = ?", (MODEL,)
-            ).fetchone()
-        except sqlite3.OperationalError:
-            return None
-    return None if row is None else float(row[0])
+def tau_of(news: NewsRepository) -> float | None:
+    return news.sentiment_gate_tau(MODEL)
 
 
-def scored(news: NewsStore, symbols: Sequence[str], start: datetime, end: datetime) -> pd.DataFrame:
+def scored(
+    news: NewsRepository, symbols: Sequence[str], start: datetime, end: datetime
+) -> pd.DataFrame:
     """Every scored headline tagged to `symbols`, once each, with the session it informs and
     the weight the uncertainty gate gives its score."""
-    with closing(news.connect()) as connection:
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            SCORED, (MODEL, json.dumps(list(symbols)), start.isoformat(), end.isoformat())
-        ).fetchall()
-    frame = pd.DataFrame(
-        [dict(row) for row in rows], columns=["id", "created", "score", "risk", "uncertainty"]
-    )
+    rows = news.scored_headlines(MODEL, symbols, start, end)
+    frame = pd.DataFrame(rows, columns=["id", "created", "score", "risk", "uncertainty"])
     frame["weight"] = gate_weights(frame["uncertainty"], tau_of(news))
     frame["session"] = [
-        session_of(datetime.fromisoformat(value.replace("Z", "+00:00")))
+        session_of(
+            value
+            if isinstance(value, datetime)
+            else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        )
         for value in frame["created"]
     ]
     return frame

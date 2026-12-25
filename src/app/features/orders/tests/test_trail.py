@@ -50,7 +50,7 @@ def test_an_order_refused_before_it_reaches_the_routes_is_recorded_too(
 
 
 def test_a_buy_that_breaks_the_cash_rule_is_recorded_as_refused(
-    client: TestClient, trading: MagicMock
+    client: TestClient, trading: MagicMock, database: Engine
 ) -> None:
     trading.get_account.return_value = {"cash": "10"}
     response = client.post("/orders", json=BODY)

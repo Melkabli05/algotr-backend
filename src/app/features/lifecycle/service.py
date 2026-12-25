@@ -18,7 +18,15 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection
 
 from app.core.database import transaction
-from app.core.tables import lifecycle_events, strategies, strategy_decisions, strategy_versions
+from app.core.tables import (
+    lifecycle_events,
+    node_fills,
+    node_orders,
+    shadow_orders,
+    strategies,
+    strategy_decisions,
+    strategy_versions,
+)
 from app.features.lifecycle import gates
 from app.features.lifecycle.gates import Gate, Track
 from app.features.systematic import backtest, signals
@@ -287,7 +295,7 @@ class Lifecycle:
             reason = "Its parameters or code changed; the new version starts in research"
             self.move(connection, spec.name, row.stage, "research", version.id, "auto", reason, [])
             return self.latest_event(connection, spec.name)
-        found = self.gates_for(connection, spec, row, full, held)
+        found = self.gates_for(connection, spec, row, full, held, closes=closes)
         self.last[spec.name] = (self.now(), found)
         following = NEXT.get(row.stage)
         if following is None or not found or not all(gate.passed for gate in found):
@@ -351,6 +359,148 @@ class Lifecycle:
         )
         logger.info("Strategy %s keeps %s: %s", name, stage, REWORDED)
 
+    @staticmethod
+    def recorded_track(
+        connection: Connection,
+        name: str,
+        version_id: uuid.UUID,
+        since: date,
+        closes: pd.DataFrame,
+        periods_per_year: int,
+    ) -> Track | None:
+        """Daily returns built from actually recorded `strategy_decisions` weights and `closes`.
+
+        Avoids evaluating Shadow/Canary gates solely on regenerated backtest slices. Returns None
+        when fewer than two overlapping sessions exist.
+        """
+        recorded = Lifecycle.decisions(connection, name, version_id, since)
+        if len(recorded) < 2:
+            return None
+        frame = pd.DataFrame.from_dict(recorded, orient="index").fillna(0.0).sort_index()
+        frame.index = pd.to_datetime(frame.index)
+        daily_moves = closes.pct_change()
+        common = frame.index.intersection(daily_moves.index)
+        if len(common) < 2:
+            return None
+        aligned_w = frame.reindex(index=common, columns=daily_moves.columns).fillna(0.0)
+        aligned_r = daily_moves.loc[common].fillna(0.0)
+        # Lag recorded decision weights by one session to avoid look-ahead bias.
+        net = (aligned_w.shift(1).fillna(0.0) * aligned_r).sum(axis=1)
+        return Track(net.iloc[1:], periods_per_year)
+
+    @staticmethod
+    def fill_based_track(
+        connection: Connection,
+        name: str,
+        stage: Stage,
+        since: date,
+        closes: pd.DataFrame,
+        periods_per_year: int,
+        *,
+        initial_capital: float = 100_000.0,
+    ) -> Track | None:
+        """Reconstruct daily mark-to-market NAV returns from persisted shadow or canary fills."""
+        if stage not in ("shadow", "canary") or closes.empty:
+            return None
+        since_dt = datetime(since.year, since.month, since.day, tzinfo=UTC)
+        ordered_fills: list[tuple[date, str, str, float, float, float]] = []
+
+        if stage == "shadow":
+            rows = connection.execute(
+                sa.select(
+                    shadow_orders.c.time,
+                    shadow_orders.c.symbol,
+                    shadow_orders.c.side,
+                    shadow_orders.c.qty,
+                    shadow_orders.c.price,
+                )
+                .where(shadow_orders.c.strategy == name, shadow_orders.c.time >= since_dt)
+                .order_by(shadow_orders.c.time.asc(), shadow_orders.c.id.asc())
+            ).all()
+            for row in rows:
+                ordered_fills.append(
+                    (
+                        row.time.date(),
+                        str(row.symbol).upper(),
+                        str(row.side).lower(),
+                        float(row.qty),
+                        float(row.price),
+                        0.0,
+                    )
+                )
+        else:
+            rows = connection.execute(
+                sa.select(
+                    node_fills.c.time,
+                    node_fills.c.instrument_id,
+                    node_fills.c.side,
+                    node_fills.c.quantity,
+                    node_fills.c.price,
+                    node_fills.c.commission,
+                )
+                .join(node_orders, node_fills.c.client_order_id == node_orders.c.client_order_id)
+                .where(node_orders.c.strategy_id == name, node_fills.c.time >= since_dt)
+                .order_by(node_fills.c.time.asc(), node_fills.c.trade_id.asc())
+            ).all()
+            for row in rows:
+                symbol = str(row.instrument_id).split(".")[0].upper()
+                ordered_fills.append(
+                    (
+                        row.time.date(),
+                        symbol,
+                        str(row.side).lower(),
+                        float(row.quantity),
+                        float(row.price),
+                        float(row.commission or 0.0),
+                    )
+                )
+
+        if not ordered_fills:
+            return None
+
+        ordered_fills.sort(key=lambda item: item[0])
+        upper_closes = closes.copy()
+        upper_closes.columns = pd.Index([str(c).upper() for c in upper_closes.columns])
+        span = upper_closes.loc[upper_closes.index.date >= since].sort_index()
+        if len(span) < 3:
+            return None
+
+        cash = float(initial_capital)
+        positions: dict[str, float] = {}
+        last_price: dict[str, float] = {}
+        nav_values: list[float] = []
+        nav_dates: list[object] = []
+        fill_idx = 0
+        total_fills = len(ordered_fills)
+
+        for idx, price_row in span.iterrows():
+            day = idx.date() if isinstance(idx, pd.Timestamp) else date.fromisoformat(str(idx)[:10])
+            for sym in upper_closes.columns:
+                px = price_row[sym]
+                if pd.notna(px):
+                    last_price[str(sym)] = float(px)
+            while fill_idx < total_fills and ordered_fills[fill_idx][0] <= day:
+                _fill_day, sym, side, qty, price, commission = ordered_fills[fill_idx]
+                fill_idx += 1
+                if side == "buy":
+                    cash -= qty * price + commission
+                    positions[sym] = positions.get(sym, 0.0) + qty
+                elif side == "sell":
+                    cash += qty * price - commission
+                    positions[sym] = positions.get(sym, 0.0) - qty
+                last_price[sym] = last_price.get(sym, price)
+            nav = cash + sum(q * last_price.get(sym, 0.0) for sym, q in positions.items())
+            if nav <= 0.0:
+                return None
+            nav_values.append(nav)
+            nav_dates.append(idx)
+
+        nav_series = pd.Series(nav_values, index=nav_dates, dtype=float)
+        rets = nav_series.pct_change().dropna()
+        if len(rets) < 2:
+            return None
+        return Track(rets, periods_per_year)
+
     def gates_for(
         self,
         connection: Connection,
@@ -358,6 +508,7 @@ class Lifecycle:
         row: Any,
         full: Track,
         held: pd.DataFrame,
+        closes: pd.DataFrame | None = None,
     ) -> list[Gate]:
         since = row.stage_since.date()
         if row.stage == "research":
@@ -365,7 +516,23 @@ class Lifecycle:
         if row.stage == "validated":
             recorded = self.decisions(connection, spec.name, row.version_id, since)
             return [gates.validation_gate(recorded, by_day(held, recorded))]
-        stretch = Track(full.returns.loc[full.returns.index.date >= since], full.periods_per_year)
+        filled = (
+            self.fill_based_track(
+                connection, spec.name, row.stage, since, closes, full.periods_per_year
+            )
+            if closes is not None
+            else None
+        )
+        live = filled or (
+            self.recorded_track(
+                connection, spec.name, row.version_id, since, closes, full.periods_per_year
+            )
+            if closes is not None
+            else None
+        )
+        stretch = live or Track(
+            full.returns.loc[full.returns.index.date >= since], full.periods_per_year
+        )
         if row.stage == "shadow":
             return gates.shadow_gate(stretch)
         if row.stage == "canary":

@@ -14,9 +14,12 @@ from app.core.broker import (
     get_stock_data_client,
     get_trading_client,
 )
+from app.core.database import engine as db_engine
+from app.core.settings import get_settings
 from app.features.lifecycle.service import Lifecycle
 from app.features.scanner import backfill, lists
-from app.features.scanner.news import NewsFeed, NewsStore
+from app.features.scanner.news import NewsFeed, NewsRepository, NewsStore
+from app.features.scanner.pg_stores import PostgresNewsRepository, PostgresSentimentStore
 from app.features.scanner.sentiment import Scorer
 from app.features.scanner.service import ROOT, Scanner
 from app.features.systematic import agent_lab, research
@@ -56,21 +59,36 @@ def lifecycle() -> int:
 
 
 def scanner() -> Scanner:
-    headlines = NewsStore(ROOT / "news.sqlite")
+    backend = get_settings().state_backend
+    headlines: NewsRepository
+    if backend == "postgres":
+        pg_engine = db_engine()
+        headlines = PostgresNewsRepository(pg_engine)
+        scorer = Scorer(headlines, store=PostgresSentimentStore(pg_engine))
+    else:
+        sqlite_news = NewsStore(ROOT / "news.sqlite")
+        headlines = sqlite_news
+        scorer = Scorer(sqlite_news)
     return Scanner(
         get_trading_client(),
         get_stock_data_client(),
         news=NewsFeed(get_news_client(), headlines),
-        sentiment=Scorer(headlines),
+        sentiment=scorer,
     )
 
 
 def evaluate() -> dict[str, bool]:
     """Judge the agents and their ensemble by the gates, with the market's headline mood."""
+    backend = get_settings().state_backend
+    log_store = (
+        audit.audit_log("postgres", db_engine())
+        if backend == "postgres"
+        else audit.audit_log("local")
+    )
     outcome = agent_lab.evaluate(
         get_stock_data_client(),
         get_crypto_data_client(),
-        audit.AuditLog(audit.AUDIT_PATH),
+        log_store,
         agent_lab.AiConfig(kronos=(agent_lab.KRONOS_DIR / "revision.json").exists()),
         mood=scanner(),
     )

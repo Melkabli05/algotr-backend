@@ -39,7 +39,7 @@ class Watch:
         feed: NewsFeed | None,
         edgar: Edgar | None,
         path: Path,
-        log: audit.AuditLog,
+        log: audit.AuditStore,
         sentiment: Scorer | None = None,
     ) -> None:
         self.trading = trading

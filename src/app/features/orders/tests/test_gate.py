@@ -6,6 +6,7 @@ from alpaca.data.enums import DataFeed
 from alpaca.data.historical import CryptoHistoricalDataClient, StockHistoricalDataClient
 from alpaca.trading.client import TradingClient
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import Engine
 
 from app.core.compliance import KillState, Screening
 from app.core.tests.support import api_error
@@ -138,13 +139,16 @@ def test_a_check_that_cannot_read_its_data_refuses_the_buy(broken: Any) -> None:
 
 
 def test_order_entry_refuses_what_the_gate_refuses(
-    client: TestClient, gate: MagicMock, trading: MagicMock
+    client: TestClient, gate: MagicMock, trading: MagicMock, database: Engine
 ) -> None:
-    gate.check.side_effect = RiskRefusedError("JPM fails the Shariah screen: not held")
+    gate.check.side_effect = RiskRefusedError(
+        "JPM fails the Shariah screen: not held", code="SHARIAH_REFUSED"
+    )
     order = {"symbol": "JPM", "side": "buy", "type": "limit", "qty": 1, "limit_price": 10}
     response = client.post("/orders", json=order)
     assert response.status_code == 422
     assert "Shariah" in response.json()["detail"]
+    assert response.json()["code"] == "SHARIAH_REFUSED"
     trading.submit_order.assert_not_called()
     gate.check.assert_called_once_with("JPM", "buy", 1.0, 10.0)
 
@@ -164,7 +168,11 @@ def test_the_gate_is_built_from_the_settings_and_the_apps_screen_and_switch() ->
 
 
 def test_an_order_is_checked_without_being_sent(
-    client: TestClient, gate: MagicMock, trading: MagicMock, stock_data: MagicMock
+    client: TestClient,
+    gate: MagicMock,
+    trading: MagicMock,
+    stock_data: MagicMock,
+    database: Engine,
 ) -> None:
     gate.held_value.return_value = 1_000.0
     gate.equity.return_value = (100_000.0, 100_000.0)
@@ -174,15 +182,17 @@ def test_an_order_is_checked_without_being_sent(
     assert body == {
         "allowed": True,
         "reason": None,
+        "code": None,
         "price": 50.0,
         "cost": 500.0,
         "position_value": 1500.0,
         "position_share": 0.015,
     }
     trading.submit_order.assert_not_called()
-    gate.check.side_effect = RiskRefusedError("The kill switch is at defensive")
+    gate.check.side_effect = RiskRefusedError("The kill switch is at defensive", code="KILL_SWITCH")
     refused = client.post("/orders/check", json=order).json()
     assert refused["allowed"] is False and "defensive" in refused["reason"]
+    assert refused["code"] == "KILL_SWITCH"
 
 
 def test_the_limits_and_kill_state_are_readable(client: TestClient, gate: MagicMock) -> None:
@@ -209,3 +219,36 @@ def test_a_stock_buy_past_its_sectors_share_is_refused() -> None:
     checks.check("AAPL", "buy", 40, 100.0)
     with pytest.raises(RiskRefusedError, match="Information Technology would be"):
         checks.check("AAPL", "buy", 60, 100.0)
+
+
+def test_daily_volume_is_cached_across_repeated_checks() -> None:
+    checks, _, stocks = built()
+    checks.check("AAPL", "buy", 10, 100.0)
+    checks.check("AAPL", "buy", 5, 100.0)
+    assert stocks.get_stock_bars.call_count == 1
+
+
+def test_trade_snapshot_deduplicates_broker_calls_within_a_check() -> None:
+    from app.features.orders.risk import TradeSnapshot
+
+    checks, trading, stocks = built()
+    snapshot = TradeSnapshot(trading, stocks, checks.crypto, DataFeed.IEX)
+    checks.bind(snapshot)
+    checks.held_value("AAPL")
+    checks.equity()
+    checks.check("AAPL", "buy", 10, None)
+    assert trading.get_account.call_count == 1
+    assert trading.get_open_position.call_count == 1
+    assert stocks.get_stock_latest_trade.call_count == 1
+
+
+def test_gate_refusals_carry_structured_error_codes() -> None:
+    checks, _, stocks = built()
+    with pytest.raises(RiskRefusedError) as shariah_err:
+        checks.check("JPM", "buy", 1, 10.0)
+    assert shariah_err.value.code == "SHARIAH_REFUSED"
+
+    stocks.get_stock_latest_quote.return_value = {"AAPL": {"bp": 99.0, "ap": 101.0}}
+    with pytest.raises(RiskRefusedError) as spread_err:
+        checks.check("AAPL", "buy", 1, None)
+    assert spread_err.value.code == "SPREAD_TOO_WIDE"

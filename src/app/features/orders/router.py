@@ -1,9 +1,12 @@
+import threading
 from contextlib import suppress
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from cachetools import TTLCache
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel
 
+from app.bridge import commands
 from app.core import audit
 from app.core.book import BookGuard
 from app.core.broker import (
@@ -17,6 +20,7 @@ from app.core.broker import (
     get_trading_client,
 )
 from app.core.database import transaction
+from app.core.errors import RefusedError
 from app.core.limits import LimitStore
 from app.core.settings import get_settings
 from app.core.types import Symbol
@@ -55,11 +59,23 @@ def get_guard(request: Request) -> BookGuard:
     return guard
 
 
+def _adv_cache_of(request: Request) -> tuple[TTLCache[str, float], threading.Lock]:
+    cache: TTLCache[str, float] | None = getattr(request.app.state, "adv_cache", None)
+    lock: threading.Lock | None = getattr(request.app.state, "adv_lock", None)
+    if cache is None or lock is None:
+        cache = TTLCache(maxsize=gate.ADV_CACHE_SIZE, ttl=gate.ADV_CACHE_TTL)
+        lock = threading.Lock()
+        request.app.state.adv_cache = cache
+        request.app.state.adv_lock = lock
+    return cache, lock
+
+
 def get_gate(request: Request) -> gate.PreTrade:
     """The pre-trade checks, built from the settings and the app's screen and kill switch."""
     settings = get_settings()
     found: LimitStore = getattr(request.app.state, "limits", None) or LimitStore(settings)
     limits = found.get()
+    adv_cache, adv_lock = _adv_cache_of(request)
     return gate.PreTrade(
         get_trading_client(),
         get_stock_data_client(),
@@ -75,13 +91,15 @@ def get_gate(request: Request) -> gate.PreTrade:
         request.app.state.scanner,
         request.app.state.automation,
         getattr(request.app.state, "sectors", None),
+        adv_cache=adv_cache,
+        adv_lock=adv_lock,
     )
 
 
 Icebergs = Annotated[IcebergDesk, Depends(get_icebergs)]
 Algos = Annotated[AlgoDesk, Depends(get_algos)]
 Guard = Annotated[BookGuard, Depends(get_guard)]
-Trail = Annotated[audit.AuditLog, Depends(trail.log_of)]
+Trail = Annotated[audit.AuditStore, Depends(trail.log_of)]
 Gate = Annotated[gate.PreTrade, Depends(get_gate)]
 
 
@@ -90,6 +108,7 @@ class Preview(BaseModel):
 
     allowed: bool
     reason: str | None
+    code: str | None = None
     price: float | None
     cost: float | None
     position_value: float | None
@@ -101,8 +120,16 @@ class LimitsView(BaseModel):
     kill_state: str
 
 
-def refuse(exc: ValueError) -> HTTPException:
-    return HTTPException(status_code=422, detail=str(exc))
+def refuse(exc: ValueError) -> RefusedError:
+    code = getattr(exc, "code", None)
+    return RefusedError(str(exc), code=code if isinstance(code, str) else None)
+
+
+def _clean_idempotency_key(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    return cleaned or None
 
 
 @router.get("")
@@ -129,7 +156,13 @@ def check_order(
     order: OrderRequest,
 ) -> Preview:
     """Run every check an order would face, without sending it."""
-    price = risk.entry_price(order) or risk.last_price(stocks, crypto, order.symbol, feed)
+    snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
+    pending: list[commands.Command] = []
+    if order.side == "buy":
+        with transaction() as connection:
+            pending = commands.pending_buys(connection)
+    checks.bind(snapshot, pending)
+    price = risk.entry_price(order) or snapshot.price(order.symbol)
     cost = None if price is None else order.qty * price
     held: float | None = None
     equity: float | None = None
@@ -139,6 +172,7 @@ def check_order(
     if held is not None and cost is not None:
         after = held + cost if order.side == "buy" else max(held - cost, 0.0)
     reason = rules.problem(order)
+    code: str | None = None
     if reason is None:
         try:
             checks.check(order.symbol, order.side, order.qty, risk.entry_price(order))
@@ -152,12 +186,16 @@ def check_order(
                 side=order.side,
                 qty=order.qty,
                 price=risk.entry_price(order),
+                snapshot=snapshot,
+                pending_buys=pending,
             )
         except risk.RiskRefusedError as exc:
             reason = str(exc)
+            code = exc.code
     return Preview(
         allowed=reason is None,
         reason=reason,
+        code=code,
         price=price,
         cost=cost,
         position_value=after,
@@ -232,34 +270,48 @@ def create_order(
     checks: Gate,
     log: Trail,
     order: OrderRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
 ) -> Order:
     """Queue an order for the trading node; every attempt, accepted or refused, is audited."""
-
     usage: dict[str, float] = {}
+    cleaned_key = _clean_idempotency_key(idempotency_key)
+    payload = order.model_dump(exclude_none=True)
 
     def submit() -> Order:
-        usage.update(
-            checks.check(order.symbol, order.side, order.qty, risk.entry_price(order)) or {}
-        )
-        risk.check_book(guard, order)
-        risk.check_cash(
-            trading,
-            stocks,
-            crypto,
-            feed=feed,
-            symbol=order.symbol,
-            side=order.side,
-            qty=order.qty,
-            price=risk.entry_price(order),
-        )
+        snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
         with transaction() as connection:
-            return service.place(connection, order.model_dump(exclude_none=True))
+            if cleaned_key is not None:
+                existing = commands.by_idempotency_key(connection, cleaned_key)
+                if existing is not None:
+                    return service.command_to_order(connection, existing)
+            pending: list[commands.Command] = []
+            if order.side == "buy":
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+            checks.bind(snapshot, pending)
+            usage.update(
+                checks.check(order.symbol, order.side, order.qty, risk.entry_price(order)) or {}
+            )
+            risk.check_book(guard, order)
+            risk.check_cash(
+                trading,
+                stocks,
+                crypto,
+                feed=feed,
+                symbol=order.symbol,
+                side=order.side,
+                qty=order.qty,
+                price=risk.entry_price(order),
+                snapshot=snapshot,
+                pending_buys=pending,
+            )
+            return service.place(connection, payload, idempotency_key=cleaned_key)
 
     try:
         return trail.audited(
             log,
             "submit",
-            order.model_dump(exclude_none=True),
+            payload,
             submit,
             lambda placed: {
                 "id": placed.id,
@@ -303,26 +355,57 @@ def create_iceberg(
     stocks: StockData,
     crypto: CryptoData,
     feed: Feed,
-    desk: Icebergs,
     checks: Gate,
     log: Trail,
     iceberg: IcebergRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> Iceberg:
-    """Show part of a larger limit order and place the next part as each one fills."""
+    """Queue an iceberg order on the trading node's native execution algorithm."""
+    cleaned_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+    payload = {
+        "symbol": iceberg.symbol,
+        "side": iceberg.side,
+        "type": "limit",
+        "qty": iceberg.qty,
+        "limit_price": iceberg.limit_price,
+        "time_in_force": iceberg.time_in_force,
+        "algo": {"name": "iceberg", "display_qty": iceberg.display_qty},
+    }
 
     def start() -> Iceberg:
-        checks.check(iceberg.symbol, iceberg.side, iceberg.qty, iceberg.limit_price)
-        risk.check_cash(
-            trading,
-            stocks,
-            crypto,
-            feed=feed,
+        snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
+        with transaction() as connection:
+            pending: list[commands.Command] = []
+            if iceberg.side == "buy":
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+            checks.bind(snapshot, pending)
+            checks.check(iceberg.symbol, iceberg.side, iceberg.qty, iceberg.limit_price)
+            risk.check_cash(
+                trading,
+                stocks,
+                crypto,
+                feed=feed,
+                symbol=iceberg.symbol,
+                side=iceberg.side,
+                qty=iceberg.qty,
+                price=iceberg.limit_price,
+                snapshot=snapshot,
+                pending_buys=pending,
+            )
+            placed = service.place(connection, payload, idempotency_key=cleaned_key)
+        return Iceberg(
+            id=placed.client_order_id,
+            created=placed.created_at,
             symbol=iceberg.symbol,
             side=iceberg.side,
             qty=iceberg.qty,
-            price=iceberg.limit_price,
+            display_qty=iceberg.display_qty,
+            limit_price=iceberg.limit_price,
+            time_in_force=iceberg.time_in_force,
+            status="working",
+            detail=placed.note,
         )
-        return desk.place(iceberg)
 
     try:
         return trail.audited(
@@ -332,7 +415,7 @@ def create_iceberg(
             start,
             lambda placed: {"id": placed.id, "status": placed.status},
         )
-    except risk.RiskRefusedError as exc:
+    except (risk.RiskRefusedError, service.UnsupportedOrderError) as exc:
         raise refuse(exc) from exc
 
 
@@ -374,22 +457,65 @@ def create_algo(
     checks: Gate,
     log: Trail,
     order: AlgoRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> Algo:
-    """Run an order as slices over a time; every attempt goes to the audit log."""
+    """Queue a scheduled TWAP/VWAP/shortfall order on the trading node's native executor."""
+    cleaned_key = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
 
     def start() -> Algo:
-        checks.check(order.symbol, order.side, order.qty, order.limit_price)
-        risk.check_cash(
-            trading,
-            stocks,
-            crypto,
-            feed=feed,
+        plan = algos.plan(order)
+        payload = {
+            "symbol": order.symbol,
+            "side": order.side,
+            "type": "limit" if order.limit_price else "market",
+            "qty": order.qty,
+            "limit_price": order.limit_price,
+            "time_in_force": "ioc",
+            "algo": {
+                "name": order.algo,
+                "intervals": [(span.start.isoformat(), span.weight) for span in plan.intervals],
+                "end": plan.end.isoformat(),
+                "tilt": order.tilt,
+            },
+        }
+        snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
+        with transaction() as connection:
+            pending: list[commands.Command] = []
+            if order.side == "buy":
+                commands.lock_buy_checks(connection)
+                pending = commands.pending_buys(connection)
+            checks.bind(snapshot, pending)
+            checks.check(order.symbol, order.side, order.qty, order.limit_price)
+            risk.check_cash(
+                trading,
+                stocks,
+                crypto,
+                feed=feed,
+                symbol=order.symbol,
+                side=order.side,
+                qty=order.qty,
+                price=order.limit_price,
+                snapshot=snapshot,
+                pending_buys=pending,
+            )
+            placed = service.place(connection, payload, idempotency_key=cleaned_key)
+        return Algo(
+            id=placed.client_order_id,
+            created=placed.created_at,
             symbol=order.symbol,
             side=order.side,
             qty=order.qty,
-            price=order.limit_price,
+            algo=order.algo,
+            duration=order.duration,
+            limit_price=order.limit_price,
+            tilt=order.tilt,
+            arrival_price=plan.arrival_price,
+            start=plan.start,
+            end=plan.end,
+            intervals=plan.intervals,
+            status="working",
+            detail=placed.note,
         )
-        return algos.place(order)
 
     try:
         return trail.audited(
@@ -399,7 +525,7 @@ def create_algo(
             start,
             lambda placed: {"id": placed.id, "status": placed.status},
         )
-    except (risk.RiskRefusedError, service.AlgoRefusedError) as exc:
+    except (risk.RiskRefusedError, service.AlgoRefusedError, service.UnsupportedOrderError) as exc:
         raise refuse(exc) from exc
 
 

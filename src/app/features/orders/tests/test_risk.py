@@ -218,3 +218,43 @@ def test_a_market_order_on_a_stock_never_asks_the_book(
     stock_data.get_stock_latest_trade.return_value = {"F": {"p": 5.0}}
     assert place(client, type="market", limit_price=None) == 201
     guard.refusal.assert_not_called()
+
+
+def test_pending_queued_buy_commands_reserve_cash_for_subsequent_buys(
+    client: TestClient, trading: MagicMock
+) -> None:
+    trading.get_account.return_value = {"cash": "200"}
+    first = client.post("/orders", json={**LIMIT, "qty": 10, "limit_price": 15})
+    assert first.status_code == 201
+    second = client.post("/orders", json={**LIMIT, "qty": 5, "limit_price": 15})
+    assert second.status_code == 422
+    assert second.json()["code"] == "CASH_INSUFFICIENT"
+
+
+def test_open_market_buy_orders_reserve_cash_at_last_trade_price(
+    client: TestClient, trading: MagicMock, stock_data: MagicMock
+) -> None:
+    trading.get_account.return_value = {"cash": "200"}
+    stock_data.get_stock_latest_trade.return_value = {"F": {"p": 15.0}}
+    open_market = {
+        **OPEN,
+        "type": "market",
+        "qty": "10",
+        "filled_qty": "0",
+        "limit_price": None,
+        "stop_price": None,
+    }
+    trading.get_orders.return_value = [open_market]
+    response = client.post("/orders", json={**LIMIT, "qty": 5, "limit_price": 15})
+    assert response.status_code == 422
+    assert response.json()["code"] == "CASH_INSUFFICIENT"
+
+
+def test_buy_is_capped_by_non_marginable_buying_power_when_reported(
+    client: TestClient, trading: MagicMock
+) -> None:
+    # Total cash is $200, but only $50 is settled/non-marginable buying power.
+    trading.get_account.return_value = {"cash": "200", "non_marginable_buying_power": "50"}
+    response = client.post("/orders", json={**LIMIT, "qty": 10, "limit_price": 10})
+    assert response.status_code == 422
+    assert response.json()["code"] == "CASH_INSUFFICIENT"

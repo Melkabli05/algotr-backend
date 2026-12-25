@@ -7,7 +7,7 @@ from alpaca.trading.enums import OrderSide, QueryOrderStatus
 from alpaca.trading.requests import GetCalendarRequest, GetOrdersRequest
 from pydantic import BaseModel
 
-from app.features.scanner.news import MAX_TAGS_FOR_VETO, NewsFeed, NewsStore
+from app.features.scanner.news import MAX_TAGS_FOR_VETO, NewsFeed, NewsRepository
 
 EASTERN = ZoneInfo("America/New_York")
 LEAD = timedelta(minutes=45)
@@ -45,7 +45,7 @@ def due(trading: TradingClient, now: datetime, reviewed: date | None) -> bool:
     return opens is not None and opens - LEAD <= now < opens
 
 
-def run(trading: TradingClient, feed: NewsFeed, store: NewsStore, now: datetime) -> Review:
+def run(trading: TradingClient, feed: NewsFeed, store: NewsRepository, now: datetime) -> Review:
     """Cancel queued stock buys whose company has had a serious setback since they were placed."""
     queued = cast(
         list[dict[str, Any]],

@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 from pydantic import BaseModel
@@ -153,13 +153,23 @@ class FilingStore:
         return found
 
 
+class FilingRepository(Protocol):
+    """Common interface implemented by SQLite `FilingStore` and PostgreSQL `PostgresEdgarStore`."""
+
+    def add(self, symbol: str, filings: Iterable[Filing], now: datetime) -> None: ...
+
+    def checked(self) -> dict[str, datetime]: ...
+
+    def of(self, symbols: Sequence[str], since: date) -> dict[str, list[Filing]]: ...
+
+
 class Edgar:
     """SEC filings for the followed names, fetched slowly and only with a named contact."""
 
     def __init__(
         self,
         contact: str,
-        store: FilingStore,
+        store: FilingRepository,
         http: httpx.Client | None = None,
         pause: float = PAUSE,
     ) -> None:

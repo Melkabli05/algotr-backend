@@ -206,3 +206,15 @@ def test_an_order_alpaca_would_refuse_is_stopped_before_it_is_written(
     assert response.status_code == 422
     assert "Stop orders for whole shares accept day, gtc" in response.text
     assert queued() == []
+
+
+def test_idempotency_key_returns_the_same_order_without_queueing_twice(
+    client: TestClient, queued: Queued, node_running: None
+) -> None:
+    body = {"symbol": "MSFT", "side": "buy", "type": "limit", "qty": 5, "limit_price": 100}
+    headers = {"Idempotency-Key": "client-req-12345"}
+    first = client.post("/orders", json=body, headers=headers)
+    second = client.post("/orders", json=body, headers=headers)
+    assert first.status_code == 201 and second.status_code == 201
+    assert first.json()["id"] == second.json()["id"]
+    assert len(queued()) == 1

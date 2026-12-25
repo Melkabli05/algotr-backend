@@ -4,12 +4,71 @@ from decimal import Decimal
 
 from pydantic import BaseModel
 
+from app.features.compliance.standards import per_share_purification
 from app.features.ledger.activities import Activity
 
 DIVIDENDS = ("DIV", "DIVTXEX")
 INTEREST = ("INT",)
 ZAKAT_RATE = Decimal("0.025")
 ZERO = Decimal(0)
+
+
+class PerShareRow(BaseModel, frozen=True):
+    """Per-share AAOIFI Standard No. 21 purification obligation for one holding."""
+
+    symbol: str
+    shares: Decimal
+    impure_income_per_share: Decimal | None
+    owed: Decimal | None
+
+
+class PerShareStatement(BaseModel, frozen=True):
+    """Annual purification statement independent of dividend distributions."""
+
+    year: int
+    methodology: str = "AAOIFI_21_PER_SHARE"
+    rows: list[PerShareRow]
+    owed: Decimal
+    missing: list[str]
+
+
+def per_share_statement(
+    shares_held: Mapping[str, Decimal],
+    impure_per_share: Mapping[str, Decimal],
+    *,
+    year: int,
+) -> PerShareStatement:
+    """Compute AAOIFI Standard No. 21 pro-rata purification across held shares."""
+    normalized_impure = {k.upper().replace("/", ""): v for k, v in impure_per_share.items()}
+    rows: list[PerShareRow] = []
+    missing: list[str] = []
+    total_owed = ZERO
+    for raw_symbol in sorted(shares_held):
+        key = raw_symbol.upper().replace("/", "")
+        shares = shares_held[raw_symbol]
+        if shares <= ZERO:
+            continue
+        impure = normalized_impure.get(key)
+        if impure is None:
+            missing.append(key)
+            owed: Decimal | None = None
+        else:
+            owed = per_share_purification(shares, impure)
+            total_owed += owed
+        rows.append(
+            PerShareRow(
+                symbol=key,
+                shares=shares,
+                impure_income_per_share=impure,
+                owed=owed,
+            )
+        )
+    return PerShareStatement(
+        year=year,
+        rows=rows,
+        owed=total_owed,
+        missing=missing,
+    )
 
 
 class DividendRow(BaseModel):

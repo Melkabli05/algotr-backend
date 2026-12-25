@@ -66,17 +66,19 @@ def residual_momentum(
     window: int = LONG,
     skip: int = SKIP,
     beta_window: int = BETA_WINDOW,
+    benchmark_close: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Momentum of what is left of each stock's return once the market's part is taken out.
 
-    The market is the equal-weight return of the names given. Each day's leftover is the stock's
-    return less yesterday's rolling beta times the market's, so a score never uses a later day.
-    The score is the sum of the leftovers from `window` to `skip` sessions ago over their
-    standard deviation, which ranks stocks with a steady edge above one with a lucky month
-    (Blitz, Huij and Martens, 2011, with the market as the only factor).
+    Uses `benchmark_close` (e.g. SPUS) when provided, otherwise the equal-weight return of the
+    names given. Each day's leftover is the stock's return less yesterday's rolling beta times
+    the market's, so a score never uses a later day (Blitz, Huij and Martens, 2011).
     """
     daily = close.pct_change()
-    market = daily.mean(axis=1)
+    if benchmark_close is not None:
+        market = benchmark_close.pct_change().reindex(daily.index)
+    else:
+        market = daily.mean(axis=1)
     needed = beta_window // 2
     beta = (
         daily.rolling(beta_window, min_periods=needed)

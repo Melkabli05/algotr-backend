@@ -296,34 +296,93 @@ def served(desk: IcebergDesk) -> IcebergDesk:
 BODY = {"symbol": "f", "side": "buy", "qty": 10, "display_qty": 3, "limit_price": 10}
 
 
-def test_an_iceberg_is_placed_listed_and_canceled_through_the_api(
-    client: TestClient, served: IcebergDesk, broker: Broker
+def test_an_iceberg_is_routed_through_the_command_bus_instead_of_broker_directly(
+    client: TestClient, served: IcebergDesk, broker: Broker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from contextlib import contextmanager
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    from app.bridge import commands
+    from app.features.orders import router as orders_router
+    from app.features.orders import service as orders_service
+    from app.features.orders.schemas import Order
+
+    @contextmanager
+    def fake_tx() -> Any:
+        yield MagicMock()
+
+    placed_payloads: list[dict[str, Any]] = []
+    locked: list[bool] = []
+
+    def fake_place(
+        connection: Any, payload: dict[str, Any], *, idempotency_key: str | None = None
+    ) -> Order:
+        placed_payloads.append(payload)
+        now = datetime.now(UTC)
+        return Order(
+            id="CMD-ice-1",
+            client_order_id="CMD-ice-1",
+            symbol="F",
+            side="buy",
+            type="limit",
+            status="pending_new",
+            qty=10,
+            filled_qty=0,
+            filled_avg_price=None,
+            submitted_at=now,
+            limit_price=10,
+            created_at=now,
+            updated_at=now,
+            time_in_force="day",
+        )
+
+    monkeypatch.setattr(orders_router, "transaction", fake_tx)
+    monkeypatch.setattr(commands, "lock_buy_checks", lambda conn: locked.append(True))
+    monkeypatch.setattr(commands, "pending_buys", lambda conn: [])
+    monkeypatch.setattr(orders_service, "place", fake_place)
+
     created = client.post("/orders/iceberg", json=BODY)
     assert created.status_code == 201
     body = created.json()
-    assert (body["symbol"], body["status"], body["filled_qty"]) == ("F", "working", 0)
-    assert body["slices"][0]["qty"] == 3
-    assert [item["id"] for item in client.get("/orders/iceberg").json()] == [body["id"]]
-    stopped = client.delete(f"/orders/iceberg/{body['id']}")
-    assert stopped.status_code == 200 and stopped.json()["status"] == "canceled"
-    assert client.delete("/orders/iceberg/nope").status_code == 404
+    assert (body["id"], body["symbol"], body["status"], body["filled_qty"]) == (
+        "CMD-ice-1",
+        "F",
+        "working",
+        0,
+    )
+    assert locked == [True]
+    assert not broker.requests
+    assert placed_payloads == [
+        {
+            "symbol": "F",
+            "side": "buy",
+            "type": "limit",
+            "qty": 10.0,
+            "limit_price": 10.0,
+            "time_in_force": "gtc",
+            "algo": {"name": "iceberg", "display_qty": 3.0},
+        }
+    ]
 
 
-def test_the_newest_iceberg_is_listed_first(client: TestClient, served: IcebergDesk) -> None:
-    first = client.post("/orders/iceberg", json=BODY).json()["id"]
-    second = client.post("/orders/iceberg", json=BODY).json()["id"]
-    assert [item["id"] for item in client.get("/orders/iceberg").json()] == [second, first]
+def test_the_iceberg_desk_lists_and_cancels_legacy_orders_newest_first(desk: IcebergDesk) -> None:
+    first = desk.place(request(symbol="F")).id
+    second = desk.place(request(symbol="F")).id
+    assert [item.id for item in desk.icebergs()] == [second, first]
+    stopped = desk.cancel(first)
+    assert stopped.status == "canceled"
 
 
-def test_a_refused_first_slice_is_a_422_and_nothing_is_kept(
-    client: TestClient, served: IcebergDesk, broker: Broker
+def test_a_refused_first_slice_in_legacy_desk_is_not_kept(
+    desk: IcebergDesk, broker: Broker
 ) -> None:
+    from alpaca.common.exceptions import APIError
+
     broker.client.submit_order.side_effect = api_error("insufficient buying power", 403)
-    response = client.post("/orders/iceberg", json=BODY)
-    assert response.status_code == 422
-    assert "insufficient buying power" in response.json()["detail"]
-    assert client.get("/orders/iceberg").json() == []
+    with pytest.raises(APIError):
+        desk.place(request(symbol="F"))
+    assert desk.icebergs() == []
 
 
 def test_a_bad_iceberg_never_reaches_the_broker(

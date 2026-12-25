@@ -135,11 +135,13 @@ def shadow_gate(track: Track) -> list[Gate]:
 
 
 def canary_gate(track: Track, shadow_sharpe: float | None) -> list[Gate]:
-    """CANARY to LIVE: sixty days at a tenth of the capital, Sharpe within 20% of shadow."""
+    """CANARY to LIVE: sixty days at a tenth of the capital, no worse than 20% below shadow.
+
+    One-sided lower bound so strategies that outperform their shadow run are never rejected.
+    """
     sharpe = track.sharpe()
-    near = shadow_sharpe is not None and abs(sharpe - shadow_sharpe) <= CANARY_TOLERANCE * abs(
-        shadow_sharpe
-    )
+    floor = None if shadow_sharpe is None else shadow_sharpe - CANARY_TOLERANCE * abs(shadow_sharpe)
+    near = floor is not None and sharpe >= floor
     reference = "no shadow Sharpe on record" if shadow_sharpe is None else f"{shadow_sharpe:.2f}"
     return [
         Gate(
@@ -149,7 +151,7 @@ def canary_gate(track: Track, shadow_sharpe: float | None) -> list[Gate]:
             value=float(track.days),
         ),
         Gate(
-            name=f"Sharpe within {CANARY_TOLERANCE:.0%} of shadow",
+            name=f"Sharpe no worse than {CANARY_TOLERANCE:.0%} below shadow",
             passed=near,
             detail=f"Canary Sharpe {sharpe:.2f} against shadow {reference}",
             value=sharpe,

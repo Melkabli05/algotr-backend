@@ -225,6 +225,7 @@ def test_the_nightly_job_records_and_halts_a_strategy_whose_replay_differs(
     assert {row.metric for row in rows} == {
         "replay_divergence",
         "rolling_sharpe_30d",
+        "page_hinkley_decay",
         "psi",
         "ks",
         "adwin",
@@ -273,3 +274,22 @@ def test_the_pipeline_takes_daily_closes_without_a_time_zone_as_alpaca_serves_th
     assert pipeline.run(NOW) == 2
     found = read_online(online, "momentum_126", "SPUS")
     assert found is not None and found.time.date() == (NOW - timedelta(days=1)).date()
+
+
+def test_page_hinkley_stays_low_on_stable_returns_and_flags_sustained_decay() -> None:
+    rng = np.random.default_rng(42)
+    stable = pd.Series(rng.normal(0.0005, 0.01, 200))
+    ok = drift.page_hinkley("strat-ok", stable)
+    assert ok is not None
+    assert ok.metric == "page_hinkley_decay"
+    assert ok.drift_severity == "low"
+
+    decayed = pd.Series(
+        np.concatenate([rng.normal(0.001, 0.01, 100), rng.normal(-0.015, 0.01, 60)])
+    )
+    bad = drift.page_hinkley("strat-bad", decayed)
+    assert bad is not None
+    assert bad.drift_severity == "high"
+    assert bad.value is not None and bad.value >= 10.0
+
+    assert drift.page_hinkley("too-short", pd.Series([0.01] * 10)) is None

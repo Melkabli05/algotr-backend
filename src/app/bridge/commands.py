@@ -12,6 +12,7 @@ from app.core.tables import order_command_events, order_commands, trading_state
 SUPPORTED_TYPES = ("market", "limit", "stop", "stop_limit", "trailing_stop")
 SUPPORTED_CLASSES = ("simple", "bracket")
 ALGORITHMS = ("schedule", "iceberg")
+BUY_LOCK_KEY = 4_160_720_001
 
 
 def unsupported(payload: Mapping[str, Any]) -> str | None:
@@ -48,6 +49,7 @@ class Command(BaseModel):
     status: str
     attempts: int
     client_order_id: str | None
+    idempotency_key: str | None = None
     result: dict[str, Any] | None
     error: str | None
 
@@ -63,11 +65,42 @@ def client_order_id_for(command_id: uuid.UUID) -> str:
     return f"CMD-{command_id.hex}"
 
 
+def lock_buy_checks(connection: Connection) -> None:
+    """Serialize concurrent buy risk checks within the active transaction on PostgreSQL."""
+    if connection.dialect.name == "postgresql":
+        connection.execute(sa.text("select pg_advisory_xact_lock(:key)"), {"key": BUY_LOCK_KEY})
+
+
+def by_idempotency_key(connection: Connection, key: str) -> Command | None:
+    """Look up an already-accepted command for a client-supplied idempotency key."""
+    row = connection.execute(
+        sa.select(order_commands).where(order_commands.c.idempotency_key == key)
+    ).one_or_none()
+    return None if row is None else Command.model_validate(row._mapping)
+
+
+def pending_buys(connection: Connection) -> list[Command]:
+    """Queued buy commands not yet sent to Alpaca, so cash and exposure checks account for them."""
+    rows = connection.execute(
+        sa.select(order_commands).where(
+            order_commands.c.kind == "submit",
+            order_commands.c.status.in_(("pending", "claimed")),
+        )
+    )
+    return [
+        item
+        for row in rows
+        if (item := Command.model_validate(row._mapping)).payload.get("side") == "buy"
+    ]
+
+
 def submit(
     connection: Connection,
     kind: Kind,
     payload: Mapping[str, Any],
     source: Source = "manual",
+    *,
+    idempotency_key: str | None = None,
 ) -> Command:
     """Write a command the trading node will carry out; durable before anything reaches Alpaca."""
     command_id = uuid.uuid4()
@@ -81,6 +114,7 @@ def submit(
             payload=dict(payload),
             source=source,
             client_order_id=client_order_id,
+            idempotency_key=idempotency_key,
         )
         .returning(*order_commands.c)
     ).one()

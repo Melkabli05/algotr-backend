@@ -432,8 +432,9 @@ class AlpacaExecutionClient(ExecutionClient):
         return [report for report in reports if report is not None]
 
     async def _generate_fill_reports(self, command: live.GenerateFillReports) -> list[FillReport]:
+        # Query ALL orders (not only CLOSED) so partial fills on open orders are reconciled.
         orders = await self._orders_between(
-            QueryOrderStatus.CLOSED, command.instrument_id, command.start, command.end
+            QueryOrderStatus.ALL, command.instrument_id, command.start, command.end
         )
         reports: list[FillReport] = []
         for order in orders:

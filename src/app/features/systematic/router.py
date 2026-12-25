@@ -144,7 +144,7 @@ def validate_strategy(
         found = events.check(spec, history.Prices(closes, prices.opens.loc[closes.index]))
     except events.EventCheckError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    log: audit.AuditLog = request.app.state.automation.audit
+    log: audit.AuditStore = request.app.state.automation.audit
     log.record("event-check", {"result": found.model_dump(mode="json")})
     return found
 

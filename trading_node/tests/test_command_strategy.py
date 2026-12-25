@@ -64,3 +64,21 @@ def test_each_command_type_becomes_the_matching_nautilus_order() -> None:
     assert float(trail.trailing_offset) == 150
     opening = made(type="limit", limit_price=50000, time_in_force="opg")
     assert opening.time_in_force == TimeInForce.AT_THE_OPEN
+
+
+def test_platform_check_denies_buy_when_system_breaker_is_open(
+    monkeypatch: Any,
+) -> None:
+    from app.core import breakers
+    from trading_node.strategies.commands import CommandStrategy
+
+    monkeypatch.setattr(breakers, "stopped", lambda _conn: "System breaker open: daily loss")
+    dummy = SimpleNamespace()
+    reason = CommandStrategy.platform_check(
+        dummy,  # type: ignore[arg-type]
+        object(),  # type: ignore[arg-type]
+        {"symbol": "SPUS", "side": "buy", "type": "market", "qty": 1},
+        False,
+        None,
+    )
+    assert reason == "Trading is halted by breaker: System breaker open: daily loss"

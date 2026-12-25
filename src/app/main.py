@@ -12,18 +12,23 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from app import watch
 from app.activity import router as activity_router
 from app.bridge import node_state
-from app.bridge.fanout import MARKET, WATCH, PostgresFanout, announce
+from app.bridge.fanout import EVENTS, MARKET, WATCH, PostgresFanout, announce
+from app.bridge.streams import RedisStreamFanout
+from app.core import audit
+from app.core.auth import install_bearer_auth
 from app.core.broker import (
     get_crypto_data_client,
     get_news_client,
     get_stock_data_client,
     get_trading_client,
+    verify_trading_account,
 )
 from app.core.cors import allow_origins
+from app.core.database import engine as db_engine
 from app.core.database import transaction
 from app.core.errors import install_error_handlers
 from app.core.feature_store import FeatureStore
-from app.core.limits import LimitStore
+from app.core.limits import LimitStore, PostgresLimitStore
 from app.core.models import ensure as ensure_models
 from app.core.settings import get_settings
 from app.features.admin.router import router as admin_router
@@ -40,6 +45,7 @@ from app.features.data_quality.router import router as data_quality_router
 from app.features.data_quality.service import DataQualityJob, eodhd_reference
 from app.features.drift.monitor import DriftMonitor, Rules
 from app.features.drift.router import router as drift_router
+from app.features.intelligence.router import router as intelligence_router
 from app.features.ledger.router import router as ledger_router
 from app.features.ledger.service import Ledger
 from app.features.lifecycle.router import router as lifecycle_router
@@ -64,14 +70,18 @@ from app.features.risk.history import RiskRecorder
 from app.features.risk.router import risk_router
 from app.features.risk.sectors import SectorMap
 from app.features.scanner.crypto import CryptoDesk
-from app.features.scanner.filings import Edgar, FilingStore
-from app.features.scanner.news import NewsFeed, NewsStore
+from app.features.scanner.filings import Edgar, FilingRepository, FilingStore
+from app.features.scanner.news import NewsFeed, NewsRepository, NewsStore
+from app.features.scanner.pg_stores import (
+    PostgresEdgarStore,
+    PostgresNewsRepository,
+    PostgresSentimentStore,
+)
 from app.features.scanner.router import router as scanner_router
 from app.features.scanner.sentiment import MODEL_DIR as FINBERT_DIR
-from app.features.scanner.sentiment import Scorer
+from app.features.scanner.sentiment import Scorer, assert_model_license
 from app.features.scanner.service import ROOT, Scanner
 from app.features.strategies.router import router as strategies_router
-from app.features.systematic.agent_lab import KRONOS_DIR
 from app.features.systematic.agents import AgentDesk
 from app.features.systematic.automation import Automation
 from app.features.systematic.catalog import STRATEGIES, open_registry
@@ -111,11 +121,23 @@ def node_running() -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    if settings.environment == "production" or settings.alpaca_trading_mode == "live":
+        await asyncio.to_thread(verify_trading_account, get_trading_client(), settings)
+    assert_model_license(
+        settings.sentiment_model_repo,
+        environment=settings.environment,
+        allow_noncommercial=settings.allow_noncommercial_models,
+    )
     await asyncio.to_thread(open_registry)
     app.state.hub = Hub()
     app.state.stream_health = StreamHealth()
     app.state.stream_health.install()
-    app.state.limits = LimitStore(get_settings())
+    app.state.limits = (
+        PostgresLimitStore(settings, db_engine())
+        if settings.state_backend == "postgres"
+        else LimitStore(settings)
+    )
     app.state.sectors = SectorMap()
     await asyncio.to_thread(app.state.sectors.refresh)
     coins = [symbol for symbol in get_settings().stream_symbols if "/" in symbol]
@@ -137,12 +159,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.streams = streams
     streams.start()
     app.state.book.start()
+    audit_store = (
+        audit.audit_log("postgres", db_engine())
+        if settings.state_backend == "postgres"
+        else audit.audit_log("local")
+    )
     app.state.automation = Automation(
         get_settings(),
         get_trading_client(),
         get_stock_data_client(),
         get_crypto_data_client(),
         warm_cache=True,
+        audit_store=audit_store,
     )
     app.state.automation.link = PlatformLink()
     app.state.automation.publish()
@@ -190,21 +218,35 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         logger.exception("The strategy lifecycle could not start; the autopilot keeps its streaks")
     contact = get_settings().sec_contact
-    headlines = NewsStore(ROOT / "news.sqlite")
+    headlines: NewsRepository
+    if settings.state_backend == "postgres":
+        pg_engine = db_engine()
+        headlines = PostgresNewsRepository(pg_engine)
+        scorer = Scorer(headlines, store=PostgresSentimentStore(pg_engine))
+    else:
+        sqlite_news = NewsStore(ROOT / "news.sqlite")
+        headlines = sqlite_news
+        scorer = Scorer(sqlite_news)
+    filing_store: FilingRepository | None = None
+    if contact:
+        filing_store = (
+            PostgresEdgarStore(db_engine())
+            if settings.state_backend == "postgres"
+            else FilingStore(ROOT / "filings.sqlite")
+        )
     app.state.scanner = Scanner(
         get_trading_client(),
         get_stock_data_client(),
         log=app.state.automation.audit,
         news=NewsFeed(get_news_client(), headlines),
-        sentiment=Scorer(headlines),
-        edgar=Edgar(contact, FilingStore(ROOT / "filings.sqlite")) if contact else None,
+        sentiment=scorer,
+        edgar=Edgar(contact, filing_store) if filing_store is not None and contact else None,
         crypto=CryptoDesk(get_crypto_data_client(), get_settings().crypto_coins, ROOT),
     )
     app.state.automation.sleeve = app.state.scanner
     app.state.agents.mood = app.state.scanner
     app.state.scanner.start()
     app.state.icebergs = IcebergDesk(get_trading_client())
-    app.state.icebergs.start()
     app.state.algos = AlgoDesk(
         get_trading_client(),
         get_stock_data_client(),
@@ -212,7 +254,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         get_settings().data_feed,
         guard=app.state.book,
     )
-    app.state.algos.start()
+    if settings.legacy_order_desks:
+        app.state.icebergs.start()
+        app.state.algos.start()
     app.state.ledger = Ledger(get_trading_client(), log=app.state.automation.audit)
     app.state.ledger.start()
     app.state.hub.listen(lambda event: nudge_on_fill(app, event))
@@ -260,8 +304,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.breakers.start()
     if settings_now.pagerduty_routing_key:
         app.state.alerts.pager = pager(settings_now.pagerduty_routing_key)
+    event_listen = (
+        RedisStreamFanout(settings_now.redis_url, EVENTS).listen
+        if settings_now.event_transport == "redis_streams"
+        else PostgresFanout(settings_now.database_url).listen
+    )
     app.state.node_alerts = NodeEventAlerts(
-        PostgresFanout(settings_now.database_url).listen,
+        event_listen,
         app.state.alerts.raise_alert,
         app.state.hub.last_price,
     )
@@ -313,7 +362,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.data_quality.start()
     fetching = (
-        asyncio.create_task(ensure_models({"finbert": FINBERT_DIR, "kronos": KRONOS_DIR}))
+        asyncio.create_task(ensure_models({"finbert": FINBERT_DIR}))
         if settings_now.auto_fetch_models
         else None
     )
@@ -350,6 +399,7 @@ app.state.timing = Timing()
 app.state.probe = Probe()
 app.middleware("http")(time_requests)
 
+install_bearer_auth(app)
 allow_origins(app, get_settings().cors_origins)
 
 install_error_handlers(app)
@@ -361,6 +411,7 @@ for router in (
     market_router,
     book_router,
     drift_router,
+    intelligence_router,
     lifecycle_router,
     strategies_router,
     breakers_router,

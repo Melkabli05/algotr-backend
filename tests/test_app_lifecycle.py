@@ -176,8 +176,8 @@ def test_the_autopilot_takes_the_scanners_picks_for_its_sleeve(lifecycle: Any) -
 def test_the_iceberg_desk_slices_with_the_app_and_stops_with_it(lifecycle: Any) -> None:
     with TestClient(main.app) as client:
         desk = main.app.state.icebergs
-        assert desk.scheduler.running
-        assert desk.scheduler.get_job("iceberg-slices") is not None
+        # Disabled by default: /orders/iceberg routes through the trading node command bus.
+        assert not desk.scheduler.running
         assert client.get("/orders/iceberg").json() == []
     assert not desk.scheduler.running
 
@@ -195,8 +195,8 @@ def test_the_book_desk_follows_the_coins_with_the_app_and_stops_with_it(lifecycl
 def test_the_algorithm_desk_runs_with_the_app_and_stops_with_it(lifecycle: Any) -> None:
     with TestClient(main.app) as client:
         desk = main.app.state.algos
-        assert desk.scheduler.running
-        assert desk.scheduler.get_job("algo-slices") is not None
+        # Disabled by default: /orders/algo routes through the trading node command bus.
+        assert not desk.scheduler.running
         assert client.get("/orders/algo").json() == []
     assert not desk.scheduler.running
 
@@ -309,7 +309,7 @@ def test_the_explanations_of_an_agent_are_served_from_the_audit_log(lifecycle: A
 def test_the_missing_models_are_fetched_when_the_app_starts(lifecycle: Any) -> None:
     with TestClient(main.app):
         pass
-    assert fetched == [["finbert", "kronos"]]
+    assert fetched == [["finbert"]]
 
 
 def test_no_model_is_fetched_when_the_setting_is_off(

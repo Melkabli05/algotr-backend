@@ -104,9 +104,11 @@ class WeightsEnv(gym.Env):
         *,
         episode_days: int | None = None,
         initial: np.ndarray | None = None,
+        risk_penalty: float = 0.0,
     ) -> None:
         super().__init__()
         self.features, self.returns, self.cost = features, returns, cost
+        self.risk_penalty = risk_penalty
         self.assets = returns.shape[1]
         self.episode_days = episode_days
         self.initial = np.eye(self.assets + 1)[-1] if initial is None else np.asarray(initial)
@@ -135,13 +137,15 @@ class WeightsEnv(gym.Env):
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
         target = softmax(SCALE * np.asarray(action, dtype=float))
-        turnover = float(np.abs(target - self.held).sum())
+        # Exclude the cash leg: moving between cash and an asset only trades the asset once.
+        turnover = float(np.abs(target[:-1] - self.held[:-1]).sum())
         moves = self.returns[self.day + 1]
         net = float(target[:-1] @ moves) - self.cost * turnover
         grown = target * np.append(1 + moves, 1.0)
         self.held = grown / grown.sum()
         self.day += 1
-        reward = REWARD_SCALE * float(np.log1p(max(net, -0.99)))
+        penalty = self.risk_penalty * (min(net, 0.0) ** 2) if self.risk_penalty > 0.0 else 0.0
+        reward = REWARD_SCALE * (float(np.log1p(max(net, -0.99))) - penalty)
         return (
             self.observation(),
             reward,

@@ -231,9 +231,12 @@ def test_the_status_counts_records_the_backlog_and_the_share_below_the_threshold
 
 
 def test_a_record_of_another_model_is_not_used(news: NewsStore) -> None:
+    from app.features.scanner.sentiment import SentimentStore
+
     add(news, (1, "Acme Wins", ["ACME"]))
     first = scorer(news, Classifier())
     first.score_new()
+    assert isinstance(first.store, SentimentStore)
     with closing(first.store.connect()) as connection, connection:
         connection.execute("UPDATE sentiment_cache SET model = 'someone/else@1'")
     item = news.of(["ACME"], NOW - timedelta(days=1))["ACME"]
@@ -389,3 +392,13 @@ def test_old_headlines_are_measured_and_the_gate_calibrated_on_all_of_them(
     assert tau is not None and 0.01 < tau < 0.05
     found = run.store.cached({sentiment.digest("Headline 1")}, sentiment.MODEL)
     assert next(iter(found.values())).uncertainty == 0.01
+
+
+def test_assert_model_license_blocks_noncommercial_weights_in_production() -> None:
+    sentiment.assert_model_license("ProsusAI/finbert", environment="development")
+    sentiment.assert_model_license(
+        "ProsusAI/finbert", environment="production", allow_noncommercial=True
+    )
+    sentiment.assert_model_license("commercial/fin-encoder", environment="production")
+    with pytest.raises(RuntimeError, match="CC BY-NC-SA 4.0"):
+        sentiment.assert_model_license("ProsusAI/finbert", environment="production")

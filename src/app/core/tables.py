@@ -21,6 +21,7 @@ order_commands = sa.Table(
     sa.Column("claimed_by", sa.String(64)),
     sa.Column("claimed_at", sa.DateTime(timezone=True)),
     sa.Column("client_order_id", sa.String(64), unique=True),
+    sa.Column("idempotency_key", sa.String(128), unique=True),
     sa.Column("result", JSONB),
     sa.Column("error", sa.Text),
     sa.CheckConstraint(f"kind in {COMMAND_KINDS}", name="command_kind"),
@@ -144,6 +145,39 @@ compliance = sa.Table(
     sa.Column("allowed", sa.Boolean, nullable=False),
     sa.Column("reason", sa.Text, nullable=False),
     sa.Column("as_of", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    schema=PLATFORM,
+)
+
+COMPLIANCE_STATUSES = (
+    "compliant",
+    "watch",
+    "breached_freeze_buys",
+    "liquidation_window",
+    "exited",
+)
+
+compliance_verdicts = sa.Table(
+    "compliance_verdicts",
+    metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=True),
+    sa.Column("symbol", sa.String(32), nullable=False),
+    sa.Column("standard", sa.String(32), nullable=False),
+    sa.Column("as_of", sa.Date, nullable=False),
+    sa.Column(
+        "recorded_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.Column("status", sa.String(32), nullable=False),
+    sa.Column("allowed", sa.Boolean, nullable=False),
+    sa.Column("business_passed", sa.Boolean, nullable=False),
+    sa.Column("debt_ratio", sa.Float),
+    sa.Column("cash_ratio", sa.Float),
+    sa.Column("receivables_ratio", sa.Float),
+    sa.Column("impure_income_ratio", sa.Float),
+    sa.Column("min_headroom", sa.Float),
+    sa.Column("source", sa.String(64), nullable=False),
+    sa.Column("rationale", sa.Text, nullable=False),
+    sa.CheckConstraint(f"status in {COMPLIANCE_STATUSES}", name="compliance_verdict_status"),
+    sa.Index("compliance_verdicts_pit_idx", "symbol", "standard", "as_of", "recorded_at"),
     schema=PLATFORM,
 )
 
@@ -429,6 +463,14 @@ for _name in ("alpha_factors", "sentiment_cache", "obi_metrics"):
         sa.Column(
             "knowledge_ts", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
         ),
+        sa.Index(
+            f"{_name}_pit_idx",
+            "feature",
+            "version",
+            "symbol",
+            sa.desc("knowledge_ts"),
+            sa.desc("time"),
+        ),
         schema=PLATFORM,
     )
 
@@ -495,5 +537,184 @@ daily_bars = sa.Table(
     sa.Column("source", sa.String(16), nullable=False),
     sa.Column("quality_flags", sa.Integer, nullable=False, server_default="0"),
     sa.Column("updated", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    schema=PLATFORM,
+)
+
+audit_events = sa.Table(
+    "audit_events",
+    metadata,
+    sa.Column("seq", sa.BigInteger, primary_key=True),
+    sa.Column("time", sa.String(64), nullable=False),
+    sa.Column("kind", sa.String(64), nullable=False),
+    sa.Column("payload", JSONB, nullable=False),
+    sa.Column("previous", sa.String(64), nullable=False),
+    sa.Column("hash", sa.String(64), nullable=False),
+    sa.Index("audit_events_kind_idx", "kind"),
+    schema=PLATFORM,
+)
+
+risk_limits = sa.Table(
+    "risk_limits",
+    metadata,
+    sa.Column("id", sa.SmallInteger, primary_key=True, server_default="1"),
+    sa.Column("limits", JSONB, nullable=False),
+    sa.Column("updated", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.CheckConstraint("id = 1", name="one_risk_limits"),
+    schema=PLATFORM,
+)
+
+sec_filings = sa.Table(
+    "sec_filings",
+    metadata,
+    sa.Column("accession", sa.String(64), primary_key=True),
+    sa.Column("symbol", sa.String(32), nullable=False),
+    sa.Column("form", sa.String(16), nullable=False),
+    sa.Column("items", JSONB, nullable=False),
+    sa.Column("filed", sa.Date, nullable=False),
+    sa.Index("sec_filings_symbol_filed_idx", "symbol", "filed"),
+    schema=PLATFORM,
+)
+
+sec_filings_checked = sa.Table(
+    "sec_filings_checked",
+    metadata,
+    sa.Column("symbol", sa.String(32), primary_key=True),
+    sa.Column("checked_at", sa.DateTime(timezone=True), nullable=False),
+    schema=PLATFORM,
+)
+
+news_articles = sa.Table(
+    "news_articles",
+    metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True),
+    sa.Column("created", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("source", sa.String(64), nullable=False),
+    sa.Column("headline", sa.Text, nullable=False),
+    sa.Column("summary", sa.Text),
+    sa.Column("url", sa.Text),
+    sa.Column("tags", sa.Integer, nullable=False),
+    sa.Column("kind", sa.String(32), nullable=False),
+    sa.Column("direction", sa.String(16), nullable=False),
+    sa.Column("severity", sa.String(16), nullable=False),
+    sa.Column("label", sa.String(128), nullable=False),
+    schema=PLATFORM,
+)
+
+news_article_symbols = sa.Table(
+    "news_article_symbols",
+    metadata,
+    sa.Column(
+        "article_id",
+        sa.BigInteger,
+        sa.ForeignKey(f"{PLATFORM}.news_articles.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("symbol", sa.String(32), primary_key=True),
+    sa.Index("news_article_symbols_symbol_idx", "symbol", "article_id"),
+    schema=PLATFORM,
+)
+
+news_tracked = sa.Table(
+    "news_tracked",
+    metadata,
+    sa.Column("symbol", sa.String(32), primary_key=True),
+    sa.Column("since", sa.DateTime(timezone=True), nullable=False),
+    schema=PLATFORM,
+)
+
+news_sentiment_cache = sa.Table(
+    "news_sentiment_cache",
+    metadata,
+    sa.Column("text_hash", sa.String(64), primary_key=True),
+    sa.Column("model", sa.String(128), primary_key=True),
+    sa.Column("score", sa.Float, nullable=False),
+    sa.Column("risk", sa.Integer, nullable=False),
+    sa.Column("confidence", sa.Float, nullable=False),
+    sa.Column("positive", sa.Float, nullable=False),
+    sa.Column("negative", sa.Float, nullable=False),
+    sa.Column("neutral", sa.Float, nullable=False),
+    sa.Column("fallback", sa.Boolean, nullable=False),
+    sa.Column("processed", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("uncertainty", sa.Float),
+    schema=PLATFORM,
+)
+
+article_sentiment = sa.Table(
+    "article_sentiment",
+    metadata,
+    sa.Column(
+        "article_id",
+        sa.BigInteger,
+        sa.ForeignKey(f"{PLATFORM}.news_articles.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("text_hash", sa.String(64), nullable=False),
+    schema=PLATFORM,
+)
+
+sentiment_gate = sa.Table(
+    "sentiment_gate",
+    metadata,
+    sa.Column("model", sa.String(128), primary_key=True),
+    sa.Column("tau", sa.Float, nullable=False),
+    sa.Column("open_rate", sa.Float, nullable=False),
+    sa.Column("sample_size", sa.Integer, nullable=False),
+    sa.Column("updated", sa.DateTime(timezone=True), nullable=False),
+    schema=PLATFORM,
+)
+
+DECISION_ACTIONS = ("authorize", "do_nothing", "reject")
+
+decisions = sa.Table(
+    "decisions",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("created", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("as_of", sa.Date, nullable=False),
+    sa.Column("instrument", sa.String(32), nullable=False, index=True),
+    sa.Column("strategy", sa.String(64), nullable=False, index=True),
+    sa.Column("action", sa.String(16), nullable=False),
+    sa.Column("authorized", sa.Boolean, nullable=False),
+    sa.Column("proposed_weight", sa.Float, nullable=False),
+    sa.Column("payload", JSONB, nullable=False),
+    sa.CheckConstraint(f"action in {DECISION_ACTIONS}", name="decision_action"),
+    schema=PLATFORM,
+)
+
+strategy_graveyard = sa.Table(
+    "strategy_graveyard",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column(
+        "recorded_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.Column("strategy_name", sa.String(64), nullable=False),
+    sa.Column("spec_hash", sa.String(64), nullable=False),
+    sa.Column("hypothesis", sa.Text, nullable=False),
+    sa.Column("spec", JSONB, nullable=False),
+    sa.Column("metrics", JSONB, nullable=False),
+    sa.Column("failure_reasons", JSONB, nullable=False),
+    sa.Column("regime_context", sa.String(32), nullable=False, server_default="unknown"),
+    sa.Column("retired_from", sa.String(16), nullable=False, server_default="research"),
+    sa.Index("strategy_graveyard_name_idx", "strategy_name"),
+    sa.Index("strategy_graveyard_hash_idx", "spec_hash"),
+    schema=PLATFORM,
+)
+
+portfolios = sa.Table(
+    "portfolios",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("created", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("name", sa.String(64), nullable=False, unique=True),
+    sa.Column("shariah_standard", sa.String(32), nullable=False, server_default="AAOIFI_21"),
+    sa.Column("capital_usd", sa.Float, nullable=False),
+    sa.Column("max_gross", sa.Float, nullable=False, server_default="1.0"),
+    sa.Column("max_drawdown", sa.Float, nullable=False, server_default="0.15"),
+    sa.Column("max_single_name", sa.Float, nullable=False, server_default="0.15"),
+    sa.Column("cash_reserve_ratio", sa.Float, nullable=False, server_default="0.10"),
+    sa.Column("allowed_strategies", JSONB, nullable=False, server_default="[]"),
+    sa.Column("active", sa.Boolean, nullable=False, server_default="true"),
+    sa.CheckConstraint("max_gross > 0 and max_gross <= 1.0", name="portfolio_max_gross"),
     schema=PLATFORM,
 )

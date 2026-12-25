@@ -144,12 +144,12 @@ def filled(**overrides: Any) -> Any:
     return support.order(**fields)
 
 
-def test_fill_reports_come_from_closed_orders_with_fills(
+def test_fill_reports_come_from_all_orders_with_fills(
     client: AlpacaExecutionClient, trading: MagicMock
 ) -> None:
     trading.get_orders.return_value = [filled(), support.order(status="canceled")]
     reports = run(client._generate_fill_reports(command(instrument_id=BTC)))
-    assert trading.get_orders.call_args.args[0].status == QueryOrderStatus.CLOSED
+    assert trading.get_orders.call_args.args[0].status == QueryOrderStatus.ALL
     assert [report.last_qty.as_decimal() for report in reports] == [Decimal("0.25")]
     assert reports[0].commission.currency.code == "BTC"
 

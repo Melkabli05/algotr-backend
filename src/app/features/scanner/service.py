@@ -100,7 +100,7 @@ class Scanner:
         root: Path = ROOT,
         sources: Sequence[lists.Source] = lists.SOURCES,
         http: httpx.Client | None = None,
-        log: audit.AuditLog | None = None,
+        log: audit.AuditStore | None = None,
         news: NewsFeed | None = None,
         edgar: Edgar | None = None,
         crypto: CryptoDesk | None = None,

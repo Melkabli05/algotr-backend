@@ -11,11 +11,11 @@ ETF = "SPUS"
 SHOWN = 60
 
 
-def logged(log: audit.AuditLog) -> list[audit.Entry]:
+def logged(log: audit.AuditStore) -> list[audit.Entry]:
     return [entry for entry in log.entries() if entry.kind == KIND]
 
 
-def record(log: audit.AuditLog, scan: Scan, manifest: dict[str, object]) -> audit.Entry | None:
+def record(log: audit.AuditStore, scan: Scan, manifest: dict[str, object]) -> audit.Entry | None:
     """Log the day's picks once per session, without the candidate table, which can be rerun."""
     session = scan.session.isoformat()
     if any(entry.payload["scan"]["session"] == session for entry in logged(log)):
@@ -39,7 +39,7 @@ def average(values: list[float | None]) -> float | None:
     return float(np.mean(found)) if found else None
 
 
-def needed(log: audit.AuditLog) -> set[str]:
+def needed(log: audit.AuditStore) -> set[str]:
     """Every symbol the logged scans refer to, and the ETF they are compared with."""
     symbols = {ETF}
     for entry in logged(log):
@@ -50,7 +50,7 @@ def needed(log: audit.AuditLog) -> set[str]:
     return symbols
 
 
-def shadow(log: audit.AuditLog, panel: pd.DataFrame) -> ShadowReport:
+def shadow(log: audit.AuditStore, panel: pd.DataFrame) -> ShadowReport:
     """How each day's picks did afterwards against the same universe and against SPUS.
 
     Only stored prices are used. A horizon that has not happened yet is left empty.

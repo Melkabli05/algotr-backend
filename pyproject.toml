@@ -29,7 +29,6 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "redis>=8.1.0",
     "requests>=2.34.2",
-    "river>=0.26.1",
     "scipy>=1.18.1",
     "sqlalchemy>=2.0",
     "statsmodels>=0.15.0",
@@ -62,10 +61,9 @@ deps = "deptry ."
 test = "pytest"
 
 [tool.poe.tasks.setup]
-help = "After cloning: FinRL's environment, FinBERT and Kronos (about 540 MB; safe to run again)"
+help = "After cloning: FinRL's environment and FinBERT (about 440 MB; safe to run again)"
 sequence = [
     { ref = "finbert-setup" },
-    { ref = "kronos-setup" },
 ]
 
 [tool.poe.tasks.check]
@@ -129,7 +127,6 @@ disable_error_code = ["prop-decorator"]
 module = [
     "test_app",
     "trading_node.alpaca_adapter.tests.support",
-    "app.features.drift.monitor",
 ]
 disallow_untyped_calls = false
 

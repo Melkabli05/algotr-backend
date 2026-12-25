@@ -162,15 +162,20 @@ def evaluate_family(
     prior_trials: int,
     opens: pd.DataFrame | None = None,
     seed: int = SEED,
+    benchmark: pd.Series | None = None,
 ) -> FamilyResult:
-    """Judge every variant together, so the luck of picking the best one is accounted for."""
+    """Judge every variant together against `benchmark` (or 0% cash when omitted)."""
     returns = family_returns(closes, candidates, opens)
     if len(returns) < MIN_DAYS:
         raise ValueError(f"Only {len(returns)} common trading days; need {MIN_DAYS}")
     periods = candidates[0].spec.periods_per_year
     cumulative = max(len(candidates), prior_trials)
-    cash = pd.Series(0.0, index=returns.index)
-    beating_cash = set(superior_models(-cash, -returns, seed))
+    hurdle = (
+        pd.Series(0.0, index=returns.index)
+        if benchmark is None
+        else benchmark.reindex(returns.index).fillna(0.0)
+    )
+    beating_cash = set(superior_models(-hurdle, -returns, seed))
     spread = float(np.std(validation.sharpe_of(returns.to_numpy()), ddof=1))
     rows = []
     for candidate in candidates:
@@ -200,14 +205,14 @@ def evaluate_family(
         end=returns.index[-1].isoformat(),
         trials=len(candidates),
         cumulative_trials=cumulative,
-        reality_check_p=reality_check_p(-cash, -returns, seed),
+        reality_check_p=reality_check_p(-hurdle, -returns, seed),
         probability_of_overfitting=validation.probability_of_overfitting(returns),
         candidates=rows,
         candidate_hashes=[c.config_hash for c in candidates],
     )
 
 
-def known_trials(log: audit.AuditLog, family: StrategyName, now: Collection[str]) -> int:
+def known_trials(log: audit.AuditStore, family: StrategyName, now: Collection[str]) -> int:
     """Distinct variants ever tried for this family, so repeats are not double counted.
 
     A variant is known by its label ("200-day average"), which stays the same when fields that
@@ -229,7 +234,7 @@ class Search(BaseModel):
     spreads: dict[str, float]
 
 
-def search(log: audit.AuditLog) -> Search:
+def search(log: audit.AuditStore) -> Search:
     """Every rule and every lab variant ever tried, and the spread of each family's Sharpe ratios.
 
     The catalog's rules count once each; a family's lab variants add the ones that are not the
@@ -254,7 +259,7 @@ def search(log: audit.AuditLog) -> Search:
 def run_lab(
     stocks: StockHistoricalDataClient,
     crypto: CryptoHistoricalDataClient,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
     workers: int | None = None,
 ) -> LabResult:
     """Test every family of variants at once, in parallel, and write the run to the audit log."""
@@ -293,7 +298,7 @@ def run_lab(
     return result
 
 
-def latest(log: audit.AuditLog) -> LabResult | None:
+def latest(log: audit.AuditStore) -> LabResult | None:
     """The newest stored lab result; one written by an incompatible older version reads as none."""
     for entry in reversed(log.entries()):
         if entry.kind == "lab":

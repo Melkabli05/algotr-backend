@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 
+from app.core import audit
 from app.core.broker import get_crypto_data_client, get_stock_data_client
 from app.features.systematic.automation import Automation
 from app.features.systematic.router import get_automation
@@ -212,6 +213,7 @@ def test_a_tampered_audit_log_is_reported_as_broken(
 ) -> None:
     automation.audit.record("note", {"value": 1})
     automation.audit.record("note", {"value": 2})
+    assert isinstance(automation.audit, audit.AuditLog)
     path = automation.audit.path
     path.write_text(path.read_text().replace('"value":1', '"value":9'))
 

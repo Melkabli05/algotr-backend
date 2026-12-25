@@ -14,6 +14,7 @@ from sqlalchemy.engine import Connection
 from app.core import breakers
 from app.core.tables import model_drift
 from app.features.models import health
+from app.quant import risk
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,49 @@ def statistical(
             detail=f"Sharpe over the last 30 days {sharpe:.2f}",
         )
     ]
+
+
+def page_hinkley(
+    subject: str,
+    returns: pd.Series,
+    *,
+    delta: float = 0.25,
+    threshold: float = 10.0,
+    min_obs: int = RECENT,
+) -> DriftFinding | None:
+    """Adverse Page-Hinkley change-point test on EWMA-volatility-normalized returns.
+
+    Normalizing by causal conditional volatility prevents volatility clusters from triggering
+    false performance-decay alarms while remaining sensitive to sustained downward mean shifts.
+    """
+    clean = returns.dropna().astype(float)
+    if len(clean) < min_obs:
+        return None
+    vol = risk.ewma_volatility(clean)
+    safe_vol = vol.where(vol > 1e-12)
+    z = (clean / safe_vol).dropna().to_numpy(dtype=float)
+    if len(z) < min_obs:
+        return None
+    baseline_n = max(len(z) // 2, min_obs // 2)
+    ref_mean = float(np.mean(z[:baseline_n]))
+    cum = 0.0
+    min_cum = 0.0
+    ph_stat = 0.0
+    for value in z[baseline_n:]:
+        cum += ref_mean - value - delta
+        if cum < min_cum:
+            min_cum = cum
+        ph_stat = max(ph_stat, cum - min_cum)
+    severity: Severity = "high" if ph_stat >= threshold else "low"
+    return DriftFinding(
+        subject=subject,
+        kind="statistical",
+        metric="page_hinkley_decay",
+        value=float(ph_stat),
+        threshold=threshold,
+        drift_severity=severity,
+        detail=f"Page-Hinkley adverse decay statistic {ph_stat:.2f} (threshold {threshold:.2f})",
+    )
 
 
 def sharpe_band(
@@ -305,6 +349,9 @@ def nightly(
         series = sources.returns(name)
         if series is not None:
             findings.extend(statistical(name, series[0], series[1], sharpe_floor))
+            ph = page_hinkley(name, series[0])
+            if ph is not None:
+                findings.append(ph)
             expected = None if sources.expected_sharpe is None else sources.expected_sharpe(name)
             if expected is not None:
                 findings.extend(sharpe_band(name, series[0], series[1], expected))

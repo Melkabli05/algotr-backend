@@ -14,7 +14,7 @@ from sqlalchemy.engine import Connection, Engine
 from app.core import data_quality, registry
 from app.core.data_quality import Finding
 from app.core.feature_store import FeatureValue, read_online
-from app.core.limits import LimitStore
+from app.core.limits import LimitStore, PostgresLimitStore
 from app.core.settings import Settings
 from app.core.tables import autopilot, strategies, strategy_versions
 from app.features.lifecycle.service import CAPITAL, TRADING
@@ -22,6 +22,7 @@ from app.features.risk.sectors import SectorMap
 from app.features.systematic.catalog import is_crypto
 from app.features.systematic.schemas import StrategySpec
 from trading_node.actors.arbiter import PortfolioArbiter
+from trading_node.actors.breaker_guard import GuardThresholds, NodeBreakerGuard
 from trading_node.actors.market_relay import MarketRelay
 from trading_node.actors.watch import Leases, WatchListener
 from trading_node.alpaca_adapter.config import AlpacaDataClientConfig, AlpacaExecClientConfig
@@ -90,8 +91,16 @@ def signature(engine: Engine) -> tuple[object, ...]:
     return (*((d.name, d.stage, d.version_id, d.allocation) for d in deployed(engine)), models)
 
 
-def limits_of(settings: Settings) -> Callable[[], Limits]:
-    store = LimitStore(settings)
+def limit_store(
+    settings: Settings, db_engine: Engine | None = None
+) -> LimitStore | PostgresLimitStore:
+    if settings.state_backend == "postgres" and db_engine is not None:
+        return PostgresLimitStore(settings, db_engine)
+    return LimitStore(settings)
+
+
+def limits_of(settings: Settings, db_engine: Engine | None = None) -> Callable[[], Limits]:
+    store = limit_store(settings, db_engine)
 
     def read() -> Limits:
         found = store.get()
@@ -145,14 +154,28 @@ def add_platform(
     node: LiveNode, settings: Settings, engine: Engine, writer: StateWriter, name: str
 ) -> None:
     """Everything the node runs beside the venue clients, the lifecycle's strategies included."""
-    found = LimitStore(settings).get()
+    found = limit_store(settings, engine).get()
     trade = TradeLimits(
         order_share=settings.max_order_share,
         price_deviation=settings.max_price_deviation,
         book_imbalance=found.book_imbalance,
     )
+    guard = NodeBreakerGuard(
+        engine,
+        GuardThresholds(
+            daily_loss_limit=settings.daily_loss_limit,
+            max_drawdown=settings.portfolio_max_drawdown,
+        ),
+    )
     node.add_strategy(
-        CommandStrategy(writer, engine, name, trade_limits=trade, mode=settings.alpaca_trading_mode)
+        CommandStrategy(
+            writer,
+            engine,
+            name,
+            trade_limits=trade,
+            mode=settings.alpaca_trading_mode,
+            breaker_guard=guard,
+        )
     )
     node.add_exec_algorithm(ScheduledAlgorithm())
     node.add_exec_algorithm(IcebergAlgorithm())
@@ -190,7 +213,13 @@ def add_platform(
                 quality,
             )
         )
-    arbiter = PortfolioArbiter(writer, engine, limits_of(settings), SectorMap().sector_of)
+    arbiter = PortfolioArbiter(
+        writer,
+        engine,
+        limits_of(settings, engine),
+        SectorMap().sector_of,
+        breaker_guard=guard,
+    )
     arbiter.watch = lambda: signature(engine)
     node.add_actor(arbiter)
 

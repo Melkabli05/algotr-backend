@@ -4,6 +4,7 @@ from collections.abc import Sequence
 import numpy as np
 import pandas as pd
 from arch.bootstrap import StationaryBootstrap, optimal_block_length
+from pydantic import BaseModel
 from scipy import stats
 
 EULER_GAMMA = 0.5772156649015329
@@ -21,6 +22,8 @@ def probabilistic_sharpe(returns: pd.Series, benchmark: float = 0.0) -> float:
     skew = float(stats.skew(returns))
     kurtosis = float(stats.kurtosis(returns, fisher=False))
     spread = 1 - skew * sharpe + (kurtosis - 1) / 4 * sharpe**2
+    if not np.isfinite(spread) or spread <= 0.0:
+        return 1.0 if sharpe > benchmark else 0.0
     return float(stats.norm.cdf((sharpe - benchmark) * np.sqrt(len(returns) - 1) / np.sqrt(spread)))
 
 
@@ -65,12 +68,16 @@ def sharpe_t_statistic(returns: pd.Series) -> float:
     return float(returns.mean() / returns.std(ddof=1) * np.sqrt(len(returns)))
 
 
-def probability_of_overfitting(returns: pd.DataFrame, partitions: int = PBO_PARTITIONS) -> float:
+def probability_of_overfitting(
+    returns: pd.DataFrame, partitions: int = PBO_PARTITIONS, embargo: int = 0
+) -> float:
     """How often the best candidate in one half of the history ranks below the median in the other.
 
     Combinatorially symmetric cross-validation (Bailey, Borwein, López de Prado and Zhu, 2017):
     every way of choosing half of `partitions` equal time slices as the training set is tried.
-    A value near 0 means the winner stays a winner; near 0.5 or more means picking it was luck.
+    When `embargo > 0`, observations immediately adjacent to test blocks are excluded from train
+    to reduce serial-correlation leakage. A value near 0 means the winner stays a winner; near
+    0.5 or more means picking it was luck.
     """
     if returns.shape[1] < 2:
         raise ValueError("Overfitting needs at least two candidates to compare")
@@ -78,8 +85,25 @@ def probability_of_overfitting(returns: pd.DataFrame, partitions: int = PBO_PART
     values = returns.to_numpy()
     logits = []
     for train_ids in itertools.combinations(range(partitions), partitions // 2):
-        train = np.concatenate([slices[i] for i in train_ids])
-        test = np.concatenate([slices[i] for i in range(partitions) if i not in train_ids])
+        test_ids = {i for i in range(partitions) if i not in train_ids}
+        test = np.concatenate([slices[i] for i in sorted(test_ids)])
+        if embargo > 0:
+            train_parts = []
+            for i in train_ids:
+                block = slices[i]
+                if (i - 1) in test_ids:
+                    block = block[embargo:]
+                if (i + 1) in test_ids and embargo < len(block):
+                    block = block[:-embargo]
+                elif (i + 1) in test_ids:
+                    block = block[:0]
+                if len(block):
+                    train_parts.append(block)
+            if not train_parts:
+                continue
+            train = np.concatenate(train_parts)
+        else:
+            train = np.concatenate([slices[i] for i in train_ids])
         best = int(np.argmax(sharpe_of(values[train])))
         rank = stats.rankdata(sharpe_of(values[test]))[best] / (values.shape[1] + 1)
         logits.append(np.log(rank / (1 - rank)))
@@ -129,14 +153,30 @@ def sharpe_gap(values: np.ndarray) -> float:
     return float(values[:, 0].mean() / spread[0] - values[:, 1].mean() / spread[1])
 
 
+def _studentized_se(paired: np.ndarray) -> float:
+    """Asymptotic SE of the difference of two Sharpe ratios (Jobson-Korkie / Memmel)."""
+    n = len(paired)
+    if n < 3:
+        return 1.0
+    r1, r2 = paired[:, 0], paired[:, 1]
+    s1, s2 = float(np.std(r1, ddof=1)), float(np.std(r2, ddof=1))
+    if s1 <= 0.0 or s2 <= 0.0:
+        return 1.0
+    sr1, sr2 = float(np.mean(r1)) / s1, float(np.mean(r2)) / s2
+    rho = float(np.corrcoef(r1, r2)[0, 1])
+    if not np.isfinite(rho):
+        rho = 0.0
+    theta = (1.0 / n) * (2.0 * (1.0 - rho) + 0.5 * (sr1**2 + sr2**2 - 2.0 * sr1 * sr2 * rho**2))
+    return float(np.sqrt(max(theta, 1e-12)))
+
+
 def sharpe_difference_p(
     strategy: pd.Series, benchmark: pd.Series, reps: int = BOOTSTRAP_REPS
 ) -> float:
     """Chance of a Sharpe lead this large if the strategy were no better than the benchmark.
 
-    A one-sided test of the difference of two Sharpe ratios on the same dates by the stationary
-    bootstrap (Ledoit and Wolf, 2008), which keeps the serial dependence of daily returns; the
-    mean block length is Politis and White's optimum for the difference of the two series.
+    One-sided studentized stationary bootstrap (Ledoit and Wolf, 2008) with Politis-White optimal
+    block length and Phipson-Smyth (2010) finite-sample continuity correction.
     """
     paired = pd.concat([strategy, benchmark], axis=1, join="inner").dropna().to_numpy()
     observed = sharpe_gap(paired)
@@ -145,7 +185,78 @@ def sharpe_difference_p(
     gaps = paired[:, 0] - paired[:, 1]
     if np.all(gaps == gaps[0]):
         return 0.0 if observed > 0 else 1.0
+    obs_se = _studentized_se(paired)
+    t_obs = observed / obs_se
+
+    def t_stat(values: np.ndarray) -> float:
+        return (sharpe_gap(values) - observed) / _studentized_se(values)
+
     block = float(optimal_block_length(gaps)["stationary"].iloc[0])
     bootstrap = StationaryBootstrap(max(round(block), 1), paired, seed=BOOTSTRAP_SEED)
-    draws = bootstrap.apply(sharpe_gap, reps).ravel()
-    return float(np.mean(draws - observed >= observed))
+    draws = bootstrap.apply(t_stat, reps).ravel()
+    exceedances = int(np.sum(draws >= t_obs))
+    return float((exceedances + 1) / (reps + 1))
+
+
+class PurgedFold(BaseModel, frozen=True):
+    """One chronological expanding-window walk-forward fold with purge and embargo gaps."""
+
+    fold: int
+    train_indices: list[int]
+    test_indices: list[int]
+    purged_count: int
+    embargoed_count: int
+
+
+def purged_walk_forward_splits(
+    n_samples: int,
+    *,
+    n_splits: int = 5,
+    test_size: int | None = None,
+    purge: int = 0,
+    embargo: int = 0,
+) -> list[PurgedFold]:
+    """Build strictly chronological expanding walk-forward folds with purge/embargo gaps.
+
+    For each fold, training indices end at least `purge` observations before the test block
+    starts (`max(train) <= min(test) - 1 - purge`). `embargo` skips observations immediately
+    after each test block when advancing to the next fold's test window.
+    """
+    if n_splits < 1:
+        raise ValueError("n_splits must be >= 1")
+    if purge < 0 or embargo < 0:
+        raise ValueError("purge and embargo must be >= 0")
+    if n_samples <= 1:
+        return []
+
+    block = test_size if test_size is not None else max(1, n_samples // (n_splits + 1))
+    if block < 1:
+        raise ValueError("test_size must be >= 1")
+
+    folds: list[PurgedFold] = []
+    # Reserve at least one training bar + purge before the first test block.
+    total_test_span = n_splits * block + max(0, n_splits - 1) * embargo
+    first_test_start = n_samples - total_test_span
+    if first_test_start - purge < 1:
+        first_test_start = purge + 1
+
+    for idx in range(n_splits):
+        test_start = first_test_start + idx * (block + embargo)
+        test_end = test_start + block
+        if test_end > n_samples:
+            break
+        train_end = test_start - purge
+        if train_end < 1:
+            continue
+        purged_n = min(purge, test_start)
+        embargoed_n = min(embargo, max(0, n_samples - test_end)) if idx < n_splits - 1 else 0
+        folds.append(
+            PurgedFold(
+                fold=len(folds),
+                train_indices=list(range(0, train_end)),
+                test_indices=list(range(test_start, test_end)),
+                purged_count=purged_n,
+                embargoed_count=embargoed_n,
+            )
+        )
+    return folds

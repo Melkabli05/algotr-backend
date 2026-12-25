@@ -233,8 +233,18 @@ def scan_opportunities(
                 join="inner",
             ).dropna()
             if len(aligned) >= 60:
-                c20 = float(aligned["s"].iloc[-20:].corr(aligned["b"].iloc[-20:]))
-                c60 = float(aligned["s"].iloc[-60:].corr(aligned["b"].iloc[-60:]))
+                s20, b20 = aligned["s"].iloc[-20:], aligned["b"].iloc[-20:]
+                s60, b60 = aligned["s"].iloc[-60:], aligned["b"].iloc[-60:]
+                if (
+                    float(s20.std(ddof=1)) > 1e-12
+                    and float(b20.std(ddof=1)) > 1e-12
+                    and float(s60.std(ddof=1)) > 1e-12
+                    and float(b60.std(ddof=1)) > 1e-12
+                ):
+                    c20 = float(s20.corr(b20))
+                    c60 = float(s60.corr(b60))
+                else:
+                    c20, c60 = float("nan"), float("nan")
                 if np.isfinite(c20) and np.isfinite(c60):
                     delta_c = abs(c20 - c60)
                     if delta_c >= 0.35:

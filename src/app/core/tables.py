@@ -545,10 +545,11 @@ audit_events = sa.Table(
     metadata,
     sa.Column("seq", sa.BigInteger, primary_key=True),
     sa.Column("time", sa.String(64), nullable=False),
-    sa.Column("kind", sa.String(64), nullable=False, index=True),
+    sa.Column("kind", sa.String(64), nullable=False),
     sa.Column("payload", JSONB, nullable=False),
     sa.Column("previous", sa.String(64), nullable=False),
     sa.Column("hash", sa.String(64), nullable=False),
+    sa.Index("audit_events_kind_idx", "kind"),
     schema=PLATFORM,
 )
 

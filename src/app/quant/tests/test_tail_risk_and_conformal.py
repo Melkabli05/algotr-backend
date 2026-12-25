@@ -52,6 +52,12 @@ def test_tail_dependence_distinguishes_joint_crash_from_independent() -> None:
     assert tiny.observations == 5
     assert tiny.student_t_lower_tail == 0.0
 
+    # Constant zero-variance series must not emit spurious tail dependence.
+    const_dep = tail_risk.tail_dependence(pd.Series([0.0] * 100), pd.Series([0.0] * 100))
+    assert const_dep.empirical_lower_tail == 0.0
+    assert const_dep.student_t_lower_tail == 0.0
+    assert const_dep.student_t_df == 0.0
+
 
 def test_split_conformal_regressor_achieves_target_coverage() -> None:
     rng = np.random.default_rng(42)

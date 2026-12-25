@@ -129,3 +129,30 @@ def test_gates_for_prefers_fill_based_track_over_backtest_slice(
     assert evaluated
     # Fill-based track has non-zero metrics (unlike flat 0% backtest slice).
     assert any(g.value is not None and g.value != 0.0 for g in evaluated)
+
+
+def test_fill_based_track_applies_weekend_fill_on_next_session(
+    database: sa.engine.Engine,
+) -> None:
+    closes = _closes()  # Mon 2026-06-01 .. Fri 2026-06-05
+    since = date(2026, 5, 30)  # Saturday before first business session
+    with database.begin() as conn:
+        conn.execute(
+            sa.insert(shadow_orders).values(
+                time=datetime(2026, 5, 31, 18, 0, tzinfo=UTC),  # Sunday fill
+                strategy="s-weekend",
+                version_id="v1",
+                symbol="SPUS",
+                side="buy",
+                qty=Decimal("100"),
+                price=Decimal("100"),
+                source="arbiter",
+            )
+        )
+        track = Lifecycle.fill_based_track(
+            conn, "s-weekend", "shadow", since, closes, 252, initial_capital=10_000.0
+        )
+    assert track is not None
+    # Sunday fill applied on Monday (2026-06-01); NAV tracks 100 -> 102 -> 104 -> 103 -> 106.
+    assert len(track.returns) == 4
+    assert track.returns.iloc[0] == pytest.approx(0.02)

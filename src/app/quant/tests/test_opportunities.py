@@ -89,13 +89,44 @@ def test_scan_opportunities_skips_short_history_and_respects_top_k() -> None:
     closes = pd.DataFrame({"SHORT": np.linspace(100.0, 130.0, 30)}, index=dates)
     assert scan_opportunities(closes, min_history=60) == []
 
+    rng = np.random.default_rng(17)
     long_dates = pd.bdate_range("2025-01-01", periods=90)
     long_closes = pd.DataFrame(
         {
-            "A": 100.0 * np.cumprod(1.0 + np.concatenate([np.full(70, -0.004), np.full(20, 0.02)])),
-            "B": 100.0 * np.cumprod(1.0 + np.concatenate([np.full(70, 0.004), np.full(20, -0.02)])),
+            "A": 100.0
+            * np.cumprod(
+                1.0
+                + np.concatenate(
+                    [
+                        np.full(70, -0.008) + rng.normal(0.0, 0.002, size=70),
+                        np.full(20, 0.02) + rng.normal(0.0, 0.002, size=20),
+                    ]
+                )
+            ),
+            "B": 100.0
+            * np.cumprod(
+                1.0
+                + np.concatenate(
+                    [
+                        np.full(70, 0.008) + rng.normal(0.0, 0.002, size=70),
+                        np.full(20, -0.02) + rng.normal(0.0, 0.002, size=20),
+                    ]
+                )
+            ),
         },
         index=long_dates,
     )
+    assert len(scan_opportunities(long_closes, top_k=10)) >= 2
     limited = scan_opportunities(long_closes, top_k=1)
     assert len(limited) == 1
+
+
+def test_scan_opportunities_constant_series_emits_no_warnings() -> None:
+    import warnings
+
+    dates = pd.bdate_range("2025-01-01", periods=100)
+    const = pd.DataFrame({"A": np.full(100, 100.0), "B": np.full(100, 50.0)}, index=dates)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        assert scan_opportunities(const) == []
+    assert [w for w in caught if issubclass(w.category, RuntimeWarning)] == []

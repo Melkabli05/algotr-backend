@@ -187,16 +187,24 @@ def tail_dependence(
     std_a = float(np.std(a, ddof=1))
     std_b = float(np.std(b, ddof=1))
     if std_a <= 1e-12 or std_b <= 1e-12:
-        linear_corr = 0.0
-        spearman_rho = 0.0
-        kendall_tau = 0.0
-    else:
-        linear_corr = float(np.corrcoef(a, b)[0, 1])
-        spearman_rho = float(stats.spearmanr(a, b).statistic)
-        kendall_tau = float(stats.kendalltau(a, b).statistic)
-        linear_corr = 0.0 if not np.isfinite(linear_corr) else linear_corr
-        spearman_rho = 0.0 if not np.isfinite(spearman_rho) else spearman_rho
-        kendall_tau = 0.0 if not np.isfinite(kendall_tau) else kendall_tau
+        return CopulaTailDependence(
+            asset_a=name_a,
+            asset_b=name_b,
+            linear_corr=0.0,
+            spearman_rho=0.0,
+            kendall_tau=0.0,
+            empirical_lower_tail=0.0,
+            student_t_df=0.0,
+            student_t_lower_tail=0.0,
+            observations=n,
+        )
+
+    linear_corr = float(np.corrcoef(a, b)[0, 1])
+    spearman_rho = float(stats.spearmanr(a, b).statistic)
+    kendall_tau = float(stats.kendalltau(a, b).statistic)
+    linear_corr = 0.0 if not np.isfinite(linear_corr) else linear_corr
+    spearman_rho = 0.0 if not np.isfinite(spearman_rho) else spearman_rho
+    kendall_tau = 0.0 if not np.isfinite(kendall_tau) else kendall_tau
 
     u = stats.rankdata(a) / (n + 1.0)
     v = stats.rankdata(b) / (n + 1.0)

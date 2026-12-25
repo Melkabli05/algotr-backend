@@ -403,7 +403,7 @@ class Lifecycle:
         if stage not in ("shadow", "canary") or closes.empty:
             return None
         since_dt = datetime(since.year, since.month, since.day, tzinfo=UTC)
-        fills_by_day: dict[date, list[tuple[str, str, float, float, float]]] = {}
+        ordered_fills: list[tuple[date, str, str, float, float, float]] = []
 
         if stage == "shadow":
             rows = connection.execute(
@@ -418,9 +418,9 @@ class Lifecycle:
                 .order_by(shadow_orders.c.time.asc(), shadow_orders.c.id.asc())
             ).all()
             for row in rows:
-                day = row.time.date()
-                fills_by_day.setdefault(day, []).append(
+                ordered_fills.append(
                     (
+                        row.time.date(),
                         str(row.symbol).upper(),
                         str(row.side).lower(),
                         float(row.qty),
@@ -443,10 +443,10 @@ class Lifecycle:
                 .order_by(node_fills.c.time.asc(), node_fills.c.trade_id.asc())
             ).all()
             for row in rows:
-                day = row.time.date()
                 symbol = str(row.instrument_id).split(".")[0].upper()
-                fills_by_day.setdefault(day, []).append(
+                ordered_fills.append(
                     (
+                        row.time.date(),
                         symbol,
                         str(row.side).lower(),
                         float(row.quantity),
@@ -455,9 +455,10 @@ class Lifecycle:
                     )
                 )
 
-        if not fills_by_day:
+        if not ordered_fills:
             return None
 
+        ordered_fills.sort(key=lambda item: item[0])
         upper_closes = closes.copy()
         upper_closes.columns = pd.Index([str(c).upper() for c in upper_closes.columns])
         span = upper_closes.loc[upper_closes.index.date >= since].sort_index()
@@ -469,6 +470,8 @@ class Lifecycle:
         last_price: dict[str, float] = {}
         nav_values: list[float] = []
         nav_dates: list[object] = []
+        fill_idx = 0
+        total_fills = len(ordered_fills)
 
         for idx, price_row in span.iterrows():
             day = idx.date() if isinstance(idx, pd.Timestamp) else date.fromisoformat(str(idx)[:10])
@@ -476,7 +479,9 @@ class Lifecycle:
                 px = price_row[sym]
                 if pd.notna(px):
                     last_price[str(sym)] = float(px)
-            for sym, side, qty, price, commission in fills_by_day.get(day, []):
+            while fill_idx < total_fills and ordered_fills[fill_idx][0] <= day:
+                _fill_day, sym, side, qty, price, commission = ordered_fills[fill_idx]
+                fill_idx += 1
                 if side == "buy":
                     cash -= qty * price + commission
                     positions[sym] = positions.get(sym, 0.0) + qty

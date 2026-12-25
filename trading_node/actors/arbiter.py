@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self
@@ -120,6 +120,9 @@ class PortfolioArbiter(DataActor):
         sector_of: Callable[[str], str],
         *,
         breaker_guard: NodeBreakerGuard | None = None,
+        etf_holdings: Mapping[str, Mapping[str, float]] | None = None,
+        max_single_name: float | None = None,
+        last_feed_at: Callable[[], datetime | None] | None = None,
     ) -> None:
         super().__init__(DataActorConfig(actor_id=ActorId("PortfolioArbiter-001")))
         self.writer = writer
@@ -127,6 +130,9 @@ class PortfolioArbiter(DataActor):
         self.limits = limits
         self.sector_of = sector_of
         self.breaker_guard = breaker_guard
+        self.etf_holdings = etf_holdings
+        self.max_single_name = max_single_name
+        self.last_feed_at = last_feed_at
         self.targets: dict[str, StrategyTarget] = {}
         self.shadow: ShadowExecutionClient | None = None
         self.last: Arbitration | None = None
@@ -228,6 +234,10 @@ class PortfolioArbiter(DataActor):
         guard_notes: list[str] = []
         if self.breaker_guard is not None:
             tripped = self.breaker_guard.evaluate(equity, now)
+            if self.last_feed_at is not None:
+                feed_ts = self.last_feed_at()
+                if feed_ts is not None:
+                    tripped.extend(self.breaker_guard.check_stale_feed(feed_ts, now))
             if tripped:
                 guard_notes.extend(tripped)
                 with self.engine.connect() as connection:
@@ -235,7 +245,17 @@ class PortfolioArbiter(DataActor):
                     cut = BREAKER_CUT if breakers.portfolio_cut(connection) else 1.0
         targets = [] if stopped else [t for t in everyone if t.strategy not in paused]
         targets, drift_notes = screen(targets, blocked, factors)
-        result = arbitrate(targets, self.limits(), self.sector_of, equity, held, prices, cut)
+        result = arbitrate(
+            targets,
+            self.limits(),
+            self.sector_of,
+            equity,
+            held,
+            prices,
+            cut,
+            etf_holdings=self.etf_holdings,
+            max_single_name=self.max_single_name,
+        )
         result.notes.extend(guard_notes)
         if stopped:
             result.notes.append(f"{stopped}; nothing is held")

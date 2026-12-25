@@ -160,8 +160,22 @@ def add_platform(
         price_deviation=settings.max_price_deviation,
         book_imbalance=found.book_imbalance,
     )
+    guard = NodeBreakerGuard(
+        engine,
+        GuardThresholds(
+            daily_loss_limit=settings.daily_loss_limit,
+            max_drawdown=settings.portfolio_max_drawdown,
+        ),
+    )
     node.add_strategy(
-        CommandStrategy(writer, engine, name, trade_limits=trade, mode=settings.alpaca_trading_mode)
+        CommandStrategy(
+            writer,
+            engine,
+            name,
+            trade_limits=trade,
+            mode=settings.alpaca_trading_mode,
+            breaker_guard=guard,
+        )
     )
     node.add_exec_algorithm(ScheduledAlgorithm())
     node.add_exec_algorithm(IcebergAlgorithm())
@@ -199,13 +213,6 @@ def add_platform(
                 quality,
             )
         )
-    guard = NodeBreakerGuard(
-        engine,
-        GuardThresholds(
-            daily_loss_limit=settings.daily_loss_limit,
-            max_drawdown=settings.portfolio_max_drawdown,
-        ),
-    )
     arbiter = PortfolioArbiter(
         writer,
         engine,

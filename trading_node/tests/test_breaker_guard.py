@@ -84,3 +84,61 @@ def test_node_breaker_guard_checks_uncertainty_stale_feed_and_slippage(
     slip_sell = guard.check_execution_slippage(100.0, 99.20, "sell", now)
     assert len(slip_sell) == 1
     assert "sell" in slip_sell[0]
+
+
+def test_commands_verdict_prefers_bitemporal_verdicts_then_fallback(
+    database: sa.engine.Engine,
+) -> None:
+    from datetime import date
+
+    from app.core.tables import compliance, compliance_verdicts
+    from trading_node import commands
+
+    with database.begin() as conn:
+        # 1. Fail-closed when missing from both tables.
+        assert commands.verdict(conn, "MISSING") is None
+
+        # 2. Fallback to legacy compliance table when no bi-temporal verdict exists.
+        conn.execute(sa.insert(compliance).values(symbol="OLD", allowed=True, reason="Legacy pass"))
+        assert commands.verdict(conn, "OLD") == (True, "Legacy pass")
+
+        # 3. Bi-temporal verdict overrides legacy compliance row.
+        conn.execute(
+            sa.insert(compliance_verdicts).values(
+                symbol="OLD",
+                standard="AAOIFI_21",
+                as_of=date(2026, 6, 30),
+                status="breached_freeze_buys",
+                allowed=False,
+                business_passed=True,
+                source="edgar",
+                rationale="Debt ratio breached",
+            )
+        )
+        assert commands.verdict(conn, "OLD") == (False, "Debt ratio breached")
+
+
+def test_arbitrate_forwards_look_through_limits() -> None:
+    from trading_node.arbiter import Limits, StrategyTarget, arbitrate
+
+    targets = [
+        StrategyTarget(
+            strategy="s1",
+            stage="live",
+            allocation=1.0,
+            weights={"SPUS": 0.60, "AAPL": 0.20},
+        )
+    ]
+    res = arbitrate(
+        targets,
+        Limits(sector_share=1.0, correlation=0.99, gross=1.0, net=1.0),
+        lambda s: "Fund" if s == "SPUS" else "Tech",
+        equity=100_000.0,
+        held={},
+        prices={"SPUS": 40.0, "AAPL": 200.0},
+        etf_holdings={"SPUS": {"AAPL": 0.10}},
+        max_single_name=0.15,
+    )
+    # SPUS contributes 0.06 AAPL; direct AAPL trimmed from 0.20 to 0.09 so total = 0.15.
+    assert res.weights["AAPL"] == 0.09 or abs(res.weights["AAPL"] - 0.09) < 1e-9
+    assert any("look-through" in note for note in res.notes)

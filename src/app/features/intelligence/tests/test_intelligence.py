@@ -308,3 +308,36 @@ def test_evaluate_decision_gates_and_persists_records(
     ev = client.get("/intelligence/evidence?limit=5")
     assert ev.status_code == 200
     assert len(ev.json()["recent_decisions"]) == 4
+
+
+def test_opportunities_and_command_center_endpoints(
+    client: TestClient,
+    database: sa.engine.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    prices = _synthetic_prices(["SPUS", "HLAL", "SPSK"], n=180)
+    monkeypatch.setattr(history, "cached_closes", lambda s, c, names: prices.closes)
+
+    @contextmanager
+    def test_tx() -> Iterator[sa.Connection]:
+        with database.begin() as conn:
+            yield conn
+
+    monkeypatch.setattr(intel_router, "transaction", test_tx)
+
+    opp = client.post(
+        "/intelligence/opportunities",
+        json={"symbols": ["SPUS", "HLAL"], "benchmark": "SPSK", "min_history": 60, "top_k": 10},
+    )
+    assert opp.status_code == 200
+    assert isinstance(opp.json(), list)
+
+    cc = client.get("/intelligence/command-center?benchmark=SPUS&limit=5")
+    assert cc.status_code == 200
+    body = cc.json()
+    assert body["benchmark"] == "SPUS"
+    assert body["regime"] is not None
+    assert body["active_breaker_count"] == 0
+    assert body["recent_decision_count"] == 0

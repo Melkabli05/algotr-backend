@@ -20,6 +20,7 @@ from nautilus_trader.trading import Strategy, StrategyConfig
 from app.bridge.commands import unsupported
 from app.core import breakers
 from trading_node import commands, metrics
+from trading_node.actors.breaker_guard import NodeBreakerGuard
 from trading_node.alpaca_adapter.constants import ALPACA_VENUE
 from trading_node.alpaca_adapter.parsing import USD, instrument_id_of, is_crypto
 from trading_node.exec_algorithms.family import STOP_TOPIC, family_outcome, is_algorithm_primary
@@ -301,12 +302,14 @@ class CommandStrategy(Strategy):
         snapshot_every: timedelta = SNAPSHOT,
         trade_limits: TradeLimits | None = None,
         mode: str = "paper",
+        breaker_guard: NodeBreakerGuard | None = None,
     ) -> None:
         super().__init__(StrategyConfig(order_id_tag="CMD"))
         self.mode = mode
         self.poll_every = poll
         self.snapshot_every = snapshot_every
         self.trade_limits = trade_limits or TradeLimits()
+        self.breaker_guard = breaker_guard
         self.writer = writer
         self.engine = engine
         self.node_name = node_name
@@ -728,6 +731,33 @@ class CommandStrategy(Strategy):
         self.writer.order(order_row(order, name, self.reasons.get(client_id)))
         if name == "OrderFilled":
             self.writer.fill(fill_row(event))
+            if self.breaker_guard is not None:
+                raw_fill = getattr(event, "last_px", None)
+                if raw_fill is not None:
+                    fill_px = (
+                        float(raw_fill.as_double())
+                        if hasattr(raw_fill, "as_double")
+                        else float(raw_fill)
+                    )
+                    raw_ref = getattr(order, "price", None)
+                    if raw_ref is None:
+                        raw_ref = self.cache.price(order.instrument_id, PriceType.LAST)
+                    if raw_ref is not None:
+                        expected_px = (
+                            float(raw_ref.as_double())
+                            if hasattr(raw_ref, "as_double")
+                            else float(raw_ref)
+                        )
+                        tripped = self.breaker_guard.check_execution_slippage(
+                            expected_px, fill_px, order.side.name.lower(), datetime.now(UTC)
+                        )
+                        for note in tripped:
+                            self.writer.reconciliation(
+                                "slippage_breaker",
+                                "critical",
+                                note,
+                                client_order_id=client_id,
+                            )
         if getattr(event, "reconciliation", False):
             self.writer.reconciliation(
                 "auto_healed",

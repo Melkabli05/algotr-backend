@@ -1,12 +1,18 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from app.core import breakers
-from app.core.tables import compliance, order_command_events, order_commands, trading_state
+from app.core.tables import (
+    compliance,
+    compliance_verdicts,
+    order_command_events,
+    order_commands,
+    trading_state,
+)
 
 FINISHED = ("done", "denied", "failed")
 UNFINISHED = ("claimed", "sent", "unknown")
@@ -93,9 +99,29 @@ def is_halted(connection: Connection) -> tuple[bool, str | None]:
     return (stopped is not None), stopped
 
 
-def verdict(connection: Connection, symbol: str) -> tuple[bool, str] | None:
+def verdict(
+    connection: Connection, symbol: str, standard: str = "AAOIFI_21"
+) -> tuple[bool, str] | None:
+    """Resolve Shariah compliance from bi-temporal verdicts first, falling back to `compliance`."""
+    ticker = symbol.upper()
+    pit = connection.execute(
+        sa.select(compliance_verdicts.c.allowed, compliance_verdicts.c.rationale)
+        .where(
+            compliance_verdicts.c.symbol == ticker,
+            compliance_verdicts.c.standard == standard,
+            compliance_verdicts.c.as_of <= date.today(),
+        )
+        .order_by(
+            compliance_verdicts.c.as_of.desc(),
+            compliance_verdicts.c.recorded_at.desc(),
+            compliance_verdicts.c.id.desc(),
+        )
+        .limit(1)
+    ).one_or_none()
+    if pit is not None:
+        return bool(pit.allowed), str(pit.rationale)
     row = connection.execute(
-        sa.select(compliance).where(compliance.c.symbol == symbol)
+        sa.select(compliance).where(compliance.c.symbol == ticker)
     ).one_or_none()
     return None if row is None else (bool(row.allowed), row.reason)
 

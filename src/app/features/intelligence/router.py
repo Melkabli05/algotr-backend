@@ -6,19 +6,40 @@ from pydantic import BaseModel, Field
 
 from app.core.broker import CryptoData, StockData
 from app.core.database import transaction
+from app.features.intelligence import copilot, service
 from app.features.intelligence import decision as decision_service
-from app.features.intelligence import service
+from app.features.intelligence import factory as research_factory
+from app.features.intelligence.copilot import CopilotAnswer, CopilotQuestion
 from app.features.intelligence.decision import DecisionRequest, TradeDecision
+from app.features.intelligence.factory import ExperimentRequest, ExperimentVerdict
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
 from app.features.systematic import backtest
 from app.features.systematic.catalog import STRATEGIES
-from app.quant import history, scenarios
+from app.quant import history, opportunities, scenarios
 from app.quant.attribution import StressReport
+from app.quant.opportunities import Opportunity
 from app.quant.portfolio_engine import SleeveAllocation
 from app.quant.regime_engine import RegimeSnapshot
 from app.quant.scenarios import DigitalTwinReport
 
 router = APIRouter(prefix="/intelligence", tags=["intelligence"])
+
+
+class OpportunitiesRequest(BaseModel, frozen=True):
+    symbols: list[str] = Field(min_length=1)
+    benchmark: str | None = None
+    min_history: int = Field(default=60, ge=20, le=500)
+    top_k: int = Field(default=20, ge=1, le=100)
+
+
+class CommandCenterSnapshot(BaseModel, frozen=True):
+    benchmark: str
+    regime: RegimeSnapshot | None
+    evidence: EvidenceDossier
+    active_breaker_count: int
+    recent_rejection_count: int
+    recent_drift_count: int
+    recent_decision_count: int
 
 
 class DigitalTwinRequest(BaseModel, frozen=True):
@@ -155,3 +176,103 @@ def get_evidence(limit: int = Query(default=10, ge=1, le=50)) -> EvidenceDossier
     """Retrieve a read-only diagnostic dossier grounded in persisted platform state."""
     with transaction() as connection:
         return service.collect_evidence(connection, limit=limit)
+
+
+@router.post("/opportunities")
+def scan_market_opportunities(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: OpportunitiesRequest,
+) -> list[Opportunity]:
+    """Scan an eligible symbol list for ranked anomalies and regime shifts."""
+    symbols = sorted({s.upper() for s in request.symbols})
+    if request.benchmark is not None:
+        bench = request.benchmark.upper()
+        if bench not in symbols:
+            symbols.append(bench)
+    try:
+        closes = history.cached_closes(stocks, crypto, symbols)
+        return opportunities.scan_opportunities(
+            closes,
+            benchmark_col=request.benchmark,
+            min_history=request.min_history,
+            top_k=request.top_k,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/research-factory")
+def evaluate_research_experiment(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: ExperimentRequest,
+) -> ExperimentVerdict:
+    """Run a chronological out-of-sample experiment and return an automated verdict."""
+    if request.spec is not None:
+        spec = request.spec
+    elif request.strategy_name is not None:
+        if request.strategy_name not in STRATEGIES:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown strategy: {request.strategy_name}"
+            )
+        spec = STRATEGIES[request.strategy_name]
+    else:
+        raise HTTPException(status_code=422, detail="Either spec or strategy_name is required")
+
+    try:
+        prices = history.cached_prices(stocks, crypto, spec.universe)
+        benchmark_closes: pd.Series | None = None
+        bench_name = request.benchmark.upper()
+        if bench_name in prices.closes.columns:
+            benchmark_closes = prices.closes[bench_name]
+        else:
+            bench_df = history.cached_closes(stocks, crypto, [bench_name])
+            if bench_name in bench_df.columns:
+                benchmark_closes = bench_df[bench_name]
+        return research_factory.run_experiment(
+            spec,
+            prices.closes,
+            opens=prices.opens,
+            benchmark_closes=benchmark_closes,
+            train_fraction=request.train_fraction,
+            trials=request.trials,
+            thresholds=request.thresholds,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/copilot/ask")
+def ask_copilot(request: CopilotQuestion) -> CopilotAnswer:
+    """Answer a question strictly from persisted Postgres state with explicit citations."""
+    with transaction() as connection:
+        return copilot.answer_question(connection, request)
+
+
+@router.get("/command-center")
+def get_command_center(
+    stocks: StockData,
+    crypto: CryptoData,
+    benchmark: str = Query(default="SPUS", min_length=1, max_length=32),
+    limit: int = Query(default=10, ge=1, le=50),
+) -> CommandCenterSnapshot:
+    """Combined executive snapshot of regime state, risk governance, and recent decisions."""
+    bench_name = benchmark.upper()
+    regime: RegimeSnapshot | None = None
+    try:
+        closes = history.cached_closes(stocks, crypto, [bench_name])
+        regime = service.regime_for(bench_name, closes)
+    except (ValueError, history.NotEnoughHistoryError):
+        regime = None
+    with transaction() as connection:
+        evidence = service.collect_evidence(connection, limit=limit)
+    return CommandCenterSnapshot(
+        benchmark=bench_name,
+        regime=regime,
+        evidence=evidence,
+        active_breaker_count=len(evidence.active_breakers),
+        recent_rejection_count=len(evidence.recent_rejections),
+        recent_drift_count=len(evidence.recent_drift),
+        recent_decision_count=len(evidence.recent_decisions),
+    )

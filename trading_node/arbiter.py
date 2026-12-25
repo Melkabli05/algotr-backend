@@ -208,13 +208,23 @@ def arbitrate(
     held: Mapping[str, float],
     prices: Mapping[str, float],
     cut: float = 1.0,
+    *,
+    etf_holdings: Mapping[str, Mapping[str, float]] | None = None,
+    max_single_name: float | None = None,
 ) -> Arbitration:
     """From the trading strategies' targets to one constrained portfolio and its net orders.
 
     `cut` scales every position after the limits: the portfolio breaker halves them.
     """
     trading = [target for target in targets if target.stage in TRADING_STAGES]
-    weights, notes = constrain(combine(trading), limits, sector_of, returns_of(trading))
+    weights, notes = constrain(
+        combine(trading),
+        limits,
+        sector_of,
+        returns_of(trading),
+        etf_holdings=etf_holdings,
+        max_single_name=max_single_name,
+    )
     if cut != 1.0:
         weights = {symbol: weight * cut for symbol, weight in weights.items()}
         notes.append(f"Portfolio breaker open: every position at {cut:.0%}")

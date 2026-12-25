@@ -67,38 +67,68 @@ def deterministic_replay(
     for stamp, close_row in active_closes.iterrows():
         day_str = pd.Timestamp(stamp).date().isoformat()
         exec_row = exec_prices.loc[stamp]
-        # Mark portfolio before applying today's lagged target rebalance.
-        equity = cash + sum(
-            held[str(sym)] * float(close_row[sym])
-            for sym in active_closes.columns
-            if pd.notna(close_row[sym])
-        )
+        exec_px_map: dict[str, float] = {}
         for sym in active_closes.columns:
             name = str(sym)
-            px = float(exec_row[sym]) if pd.notna(exec_row[sym]) else float(close_row[sym])
-            if not pd.notna(px) or px <= 0.0:
-                continue
+            raw_exec = exec_row[sym]
+            raw_close = close_row[sym]
+            px = float(raw_exec) if pd.notna(raw_exec) else float(raw_close)
+            if pd.notna(px) and px > 0.0:
+                exec_px_map[name] = px
+
+        # Mark pre-trade equity strictly at execution prices (never day t close on open fills).
+        equity = cash + sum(held[name] * exec_px_map[name] for name in exec_px_map)
+
+        pending_sells: list[tuple[str, float, float]] = []
+        pending_buys: list[tuple[str, float, float]] = []
+        for name, px in exec_px_map.items():
             target_w = prev_weights[name]
             target_qty = (target_w * equity) / px
             delta = round(target_qty - held[name], 6)
             if abs(delta) * px >= 10.0:
-                notional = abs(delta) * px
-                fee = notional * fee_rate
-                if delta > 0.0:
-                    cash -= notional + fee
+                if delta < 0.0:
+                    pending_sells.append((name, abs(delta), px))
                 else:
-                    cash += notional - fee
-                held[name] += delta
-                orders.append(
-                    {
-                        "date": day_str,
-                        "symbol": name,
-                        "side": "buy" if delta > 0.0 else "sell",
-                        "qty": round(abs(delta), 6),
-                        "price": round(px, 6),
-                        "fee": round(fee, 6),
-                    }
-                )
+                    pending_buys.append((name, delta, px))
+
+        # Execute sells first so proceeds settle before buys.
+        for name, qty, px in pending_sells:
+            notional = qty * px
+            fee = notional * fee_rate
+            cash += notional - fee
+            held[name] -= qty
+            orders.append(
+                {
+                    "date": day_str,
+                    "symbol": name,
+                    "side": "sell",
+                    "qty": round(qty, 6),
+                    "price": round(px, 6),
+                    "fee": round(fee, 6),
+                }
+            )
+
+        # Execute buys clamped to available cash (strict cash-only / zero-margin invariant).
+        for name, qty, px in pending_buys:
+            max_notional = max(0.0, cash / (1.0 + fee_rate))
+            affordable_qty = round(min(qty, max_notional / px), 6)
+            notional = affordable_qty * px
+            if notional < 10.0 or affordable_qty <= 0.0:
+                continue
+            fee = notional * fee_rate
+            cash = max(0.0, cash - notional - fee)
+            held[name] += affordable_qty
+            orders.append(
+                {
+                    "date": day_str,
+                    "symbol": name,
+                    "side": "buy",
+                    "qty": round(affordable_qty, 6),
+                    "price": round(px, 6),
+                    "fee": round(fee, 6),
+                }
+            )
+
         final_day_eq = cash + sum(
             held[str(sym)] * float(close_row[sym])
             for sym in active_closes.columns

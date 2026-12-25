@@ -4,11 +4,14 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from app.core.broker import CryptoData, StockData
 from app.core.database import transaction
+from app.core.tables import decisions
 from app.features.intelligence import (
     copilot,
     counterfactual,
@@ -628,9 +631,16 @@ def run_counterfactual(
 ) -> list[CounterfactualOutcome]:
     """Evaluate persisted TradeDecisions against no-trade, half-size, and delayed baselines."""
     with transaction() as connection:
-        decided = decision_service.recent_decisions(connection, limit=request.limit)
-        symbols = sorted({item.instrument.upper() for item in decided})
-        closes = history.cached_closes(stocks, crypto, symbols) if symbols else pd.DataFrame()
+        rows = connection.execute(
+            sa.select(decisions.c.instrument)
+            .order_by(decisions.c.created.desc(), decisions.c.id.desc())
+            .limit(request.limit)
+        ).all()
+        symbols = sorted({str(row[0]).upper() for row in rows})
+        try:
+            closes = history.cached_closes(stocks, crypto, symbols) if symbols else pd.DataFrame()
+        except (ValueError, history.NotEnoughHistoryError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return counterfactual.analyze_counterfactuals(
             connection,
             closes,
@@ -809,8 +819,13 @@ def run_digital_laboratory(
 @router.post("/portfolios")
 def create_portfolio_profile(request: PortfolioCreateRequest) -> PortfolioProfile:
     """Create an isolated portfolio profile with its own risk, reserve, and Shariah mandate."""
-    with transaction() as connection:
-        return portfolios.create_portfolio(connection, request)
+    try:
+        with transaction() as connection:
+            return portfolios.create_portfolio(connection, request)
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409, detail=f"Portfolio '{request.name}' already exists"
+        ) from exc
 
 
 @router.get("/portfolios")

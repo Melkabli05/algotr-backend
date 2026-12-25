@@ -47,6 +47,9 @@ def allocate_marketplace(
     """Allocate `total_capital_usd` across competing proposals, including zero awards."""
     if total_capital_usd < 0.0:
         raise ValueError("total_capital_usd must be >= 0")
+    names = [prop.strategy for prop in proposals]
+    if len(names) != len(set(names)):
+        raise ValueError("Duplicate strategy names in proposals")
 
     scores: dict[str, float] = {}
     rejected: dict[str, str] = {}

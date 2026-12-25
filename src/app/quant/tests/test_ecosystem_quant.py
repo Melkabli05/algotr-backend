@@ -91,6 +91,17 @@ def test_capital_marketplace_discounts_uncertainty_and_rejects_weak_proposals() 
     assert "low_sharpe" in alloc.rejected
     assert alloc.cash_reserve_usd == pytest.approx(600_000.0)
 
+    dup = marketplace.CapitalProposal(
+        strategy="dup",
+        expected_annual_return=0.10,
+        expected_annual_vol=0.10,
+        uncertainty=0.20,
+        liquidity_cap_usd=500_000.0,
+        requested_capital_usd=100_000.0,
+    )
+    with pytest.raises(ValueError, match="Duplicate strategy names"):
+        marketplace.allocate_marketplace([dup, dup], total_capital_usd=500_000.0)
+
 
 def test_event_study_detects_systematic_abnormal_reaction() -> None:
     rng = np.random.default_rng(12)

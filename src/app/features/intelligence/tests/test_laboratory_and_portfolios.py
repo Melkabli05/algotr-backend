@@ -207,6 +207,14 @@ def test_remaining_ecosystem_and_audit_report_routes(
         },
     )
     assert pf.status_code == 200
+    dup_pf = client.post(
+        "/intelligence/portfolios",
+        json={
+            "name": "growth-waqf",
+            "capital_usd": 100_000.0,
+        },
+    )
+    assert dup_pf.status_code == 409
     assert len(client.get("/intelligence/portfolios").json()) == 1
     chk = client.post(
         "/intelligence/portfolios/growth-waqf/check-policy",
@@ -247,3 +255,29 @@ def test_remaining_ecosystem_and_audit_report_routes(
     assert ar_body["compliant_count"] == 1
     assert ar_body["breached_count"] == 1
     assert ar_body["non_compliant_symbols"] == ["XYZ"]
+
+    # 9. Counterfactual returns 422 cleanly when price history lookup fails.
+    from app.core.tables import decisions
+
+    with database.begin() as conn:
+        from uuid import uuid4
+
+        conn.execute(
+            sa.insert(decisions).values(
+                id=uuid4(),
+                as_of=date(2026, 6, 1),
+                instrument="MISSING",
+                strategy="s1",
+                action="authorize",
+                authorized=True,
+                proposed_weight=0.10,
+                payload={},
+            )
+        )
+
+    def raise_short(*args: object, **kwargs: object) -> pd.DataFrame:
+        raise history.NotEnoughHistoryError("Not enough history for MISSING")
+
+    monkeypatch.setattr(history, "cached_closes", raise_short)
+    cf_err = client.post("/intelligence/counterfactual", json={"horizon_days": 5})
+    assert cf_err.status_code == 422

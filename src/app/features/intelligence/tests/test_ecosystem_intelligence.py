@@ -59,6 +59,14 @@ def test_deterministic_replay_produces_identical_manifest() -> None:
     assert m1.spec_hash == m2.spec_hash
     assert m1.sessions > 0
 
+    # Zero intraday look-ahead: changing only the final day's close must not change
+    # any open-fill order placed on or before that day.
+    perturbed_closes = prices.closes.copy()
+    perturbed_closes.iloc[-1] = perturbed_closes.iloc[-1] * 1.5
+    m_pert = replay.deterministic_replay(spec, perturbed_closes, opens=prices.opens)
+    assert m1.total_orders == m_pert.total_orders
+    assert m1.sample_orders == m_pert.sample_orders
+
 
 def test_graveyard_archives_and_matches_duplicate_spec(database: sa.engine.Engine) -> None:
     spec = {"signal": "sma", "window": 50, "universe": ["SPUS"]}

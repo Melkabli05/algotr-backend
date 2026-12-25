@@ -5,6 +5,7 @@ missing values for absent facts rather than manufacturing zeroes or carrying fut
 backwards. It does not solve historical universe membership or delisted-security coverage.
 """
 
+from calendar import monthrange
 from collections.abc import Mapping
 from datetime import date
 from typing import Any
@@ -104,18 +105,25 @@ def build_quality_snapshot(
 ) -> QualitySnapshot:
     """Build annual quality ratios using only facts filed on or before ``as_of``."""
     assets = _latest(companyfacts, ("Assets",), as_of=as_of, annual=False, instant=True)
-    prior_assets = (
-        _latest(
+    prior_assets = None
+    if assets is not None:
+        current_period = assets[1]
+        prior_period_cutoff = date(
+            current_period.year - 1,
+            current_period.month,
+            min(
+                current_period.day,
+                monthrange(current_period.year - 1, current_period.month)[1],
+            ),
+        )
+        prior_assets = _latest(
             companyfacts,
             ("Assets",),
             as_of=as_of,
             annual=False,
             instant=True,
-            end_before=date(as_of.year - 1, as_of.month, min(as_of.day, 28)),
+            end_before=prior_period_cutoff,
         )
-        if assets
-        else None
-    )
     gross_profit = _latest(
         companyfacts,
         ("GrossProfit",),

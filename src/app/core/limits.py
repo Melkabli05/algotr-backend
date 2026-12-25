@@ -1,8 +1,12 @@
 from pathlib import Path
 
+import sqlalchemy as sa
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Engine
 
 from app.core.settings import Settings
+from app.core.tables import risk_limits
 
 PATH = Path("data/limits.json")
 
@@ -54,3 +58,37 @@ class LimitStore:
     def reset(self) -> RiskLimits:
         self.path.unlink(missing_ok=True)
         return self.get()
+
+
+class PostgresLimitStore:
+    """Risk limits persisted in `platform.risk_limits` singleton row (`id = 1`)."""
+
+    def __init__(self, settings: Settings, engine: Engine) -> None:
+        self.settings = settings
+        self.engine = engine
+
+    def get(self) -> RiskLimits:
+        with self.engine.connect() as connection:
+            row = connection.execute(
+                sa.select(risk_limits.c.limits).where(risk_limits.c.id == 1)
+            ).scalar_one_or_none()
+        if row is None:
+            return defaults(self.settings)
+        return RiskLimits.model_validate(row)
+
+    def set(self, limits: RiskLimits) -> RiskLimits:
+        payload = limits.model_dump()
+        statement = insert(risk_limits).values(id=1, limits=payload, updated=sa.func.now())
+        with self.engine.begin() as connection:
+            connection.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[risk_limits.c.id],
+                    set_={"limits": payload, "updated": sa.func.now()},
+                )
+            )
+        return limits
+
+    def reset(self) -> RiskLimits:
+        with self.engine.begin() as connection:
+            connection.execute(sa.delete(risk_limits).where(risk_limits.c.id == 1))
+        return defaults(self.settings)

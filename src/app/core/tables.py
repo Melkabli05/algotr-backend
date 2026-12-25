@@ -539,3 +539,25 @@ daily_bars = sa.Table(
     sa.Column("updated", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
     schema=PLATFORM,
 )
+
+audit_events = sa.Table(
+    "audit_events",
+    metadata,
+    sa.Column("seq", sa.BigInteger, primary_key=True),
+    sa.Column("time", sa.String(64), nullable=False),
+    sa.Column("kind", sa.String(64), nullable=False, index=True),
+    sa.Column("payload", JSONB, nullable=False),
+    sa.Column("previous", sa.String(64), nullable=False),
+    sa.Column("hash", sa.String(64), nullable=False),
+    schema=PLATFORM,
+)
+
+risk_limits = sa.Table(
+    "risk_limits",
+    metadata,
+    sa.Column("id", sa.SmallInteger, primary_key=True, server_default="1"),
+    sa.Column("limits", JSONB, nullable=False),
+    sa.Column("updated", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.CheckConstraint("id = 1", name="one_risk_limits"),
+    schema=PLATFORM,
+)

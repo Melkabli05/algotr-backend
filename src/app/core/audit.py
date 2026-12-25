@@ -9,8 +9,14 @@ from threading import RLock
 from typing import Any
 
 import pandas as pd
+import sqlalchemy as sa
 from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
+from sqlalchemy.engine import Engine
+
+from app.core.tables import audit_events
+
+AUDIT_LOCK_KEY = 4_102_026
 
 AUDIT_PATH = Path("data/audit.jsonl")
 GENESIS = "0" * 64
@@ -125,6 +131,73 @@ class AuditLog:
 
     def count(self, kind: str) -> int:
         return sum(entry.kind == kind for entry in self.entries())
+
+
+class PostgresAuditLog:
+    """Append-only hash-chained audit log backed by `platform.audit_events`."""
+
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
+    def entries(self, limit: int | None = None) -> list[Entry]:
+        with self.engine.connect() as connection:
+            if limit is None:
+                rows = connection.execute(
+                    sa.select(audit_events).order_by(audit_events.c.seq.asc())
+                ).mappings()
+                return [Entry.model_validate(dict(row)) for row in rows]
+            rows = connection.execute(
+                sa.select(audit_events).order_by(audit_events.c.seq.desc()).limit(limit)
+            ).mappings()
+            return [Entry.model_validate(dict(row)) for row in reversed(list(rows))]
+
+    def record(self, kind: str, payload: dict[str, Any]) -> Entry:
+        with self.engine.begin() as connection:
+            connection.execute(
+                sa.text("SELECT pg_advisory_xact_lock(:key)"), {"key": AUDIT_LOCK_KEY}
+            )
+            last_row = (
+                connection.execute(
+                    sa.select(audit_events.c.seq, audit_events.c.hash)
+                    .order_by(audit_events.c.seq.desc())
+                    .limit(1)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            body: dict[str, Any] = {
+                "seq": int(last_row["seq"]) + 1 if last_row is not None else 1,
+                "time": datetime.now(UTC).isoformat(),
+                "kind": kind,
+                "payload": to_jsonable_python(payload, inf_nan_mode="null", fallback=str),
+                "previous": str(last_row["hash"]) if last_row is not None else GENESIS,
+            }
+            entry = Entry(**body, hash=chain_hash(body))
+            connection.execute(sa.insert(audit_events).values(**entry.model_dump()))
+            return entry
+
+    def verify(self) -> Verification:
+        previous = GENESIS
+        found = self.entries()
+        for position, entry in enumerate(found, start=1):
+            body = entry.model_dump(mode="json")
+            if (
+                entry.seq != position
+                or entry.previous != previous
+                or entry.hash != chain_hash(body)
+            ):
+                return Verification(valid=False, entries=len(found), broken_at=position)
+            previous = entry.hash
+        return Verification(valid=True, entries=len(found))
+
+    def count(self, kind: str) -> int:
+        with self.engine.connect() as connection:
+            found = connection.execute(
+                sa.select(sa.func.count())
+                .select_from(audit_events)
+                .where(audit_events.c.kind == kind)
+            ).scalar_one()
+        return int(found)
 
 
 def fingerprint(frame: pd.DataFrame) -> dict[str, Any]:

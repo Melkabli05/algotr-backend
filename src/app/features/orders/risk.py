@@ -32,6 +32,14 @@ class RiskRefusedError(ValueError):
 
 class Funds(BaseModel):
     cash: float
+    non_marginable_buying_power: float | None = None
+
+    @property
+    def spendable(self) -> float:
+        """Never spend more than settled/non-marginable buying power when reported."""
+        if self.non_marginable_buying_power is not None:
+            return min(self.cash, self.non_marginable_buying_power)
+        return self.cash
 
 
 def entry_price(order: OrderRequest) -> float | None:
@@ -245,7 +253,7 @@ def check_cash(
         snapshot=snapshot,
         pending_buys=pending_buys,
     )
-    left = Funds.model_validate(raw_account).cash - held_cash
+    left = Funds.model_validate(raw_account).spendable - held_cash
     if cost > left + TOLERANCE:
         raise RiskRefusedError(
             f"A buy costing ${cost:,.2f} is more than the ${max(left, 0):,.2f} of cash "

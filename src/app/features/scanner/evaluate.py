@@ -17,6 +17,8 @@ MIN_DAYS = 500
 TRIALS = len(rank.VARIANTS)
 YEAR = features.YEAR
 NOTES = [
+    "The low-volatility score is a trailing 60-session risk sort, not a forecast of returns; "
+    "it is tested as a separate candidate and not assumed to add alpha.",
     "The Shariah lists are today's: a stock dropped from them in the past is missing, and one "
     "that joined after a rise is present throughout.",
     "Delisted stocks are missing from Alpaca's data. Both gaps flatter every result, the "
@@ -55,7 +57,7 @@ def first_holding(held: pd.DataFrame) -> pd.Timestamp:
 
 
 def evaluate(panel: pd.DataFrame, members: Collection[str], lists: list[str]) -> Evaluation:
-    """Run the eight pre-registered variants on the Shariah-listed names and judge them together."""
+    """Run the pre-registered variants on the Shariah-listed names and judge them together."""
     named = panel[panel["symbol"].isin(members)]
     if named.empty:
         raise NotEnoughHistoryError("None of the listed names has price history yet")

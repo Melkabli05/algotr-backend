@@ -41,7 +41,7 @@ def run_refresh(scanner: Scanning) -> ScannerStatus:
 
 @router.post("/evaluate")
 def run_evaluation(scanner: Scanning) -> Evaluation:
-    """Run the eight variants on the stored panel and judge them together, with the caveats."""
+    """Run the pre-registered variants on the stored panel and judge them together."""
     try:
         return scanner.evaluate()
     except NotEnoughHistoryError as exc:

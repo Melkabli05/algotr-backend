@@ -22,7 +22,7 @@ TEMPLATES: dict[str, StrategySpec] = {
     for spec in (
         StrategySpec(
             name="btc-trend-200",
-            title="Bitcoin 200-day trend",
+            title="Spot BTC — 200-day long/flat trend",
             description="Hold Bitcoin while it closes above its 200-day average, otherwise cash.",
             universe=["BTC/USD"],
             signal="sma",
@@ -34,7 +34,7 @@ TEMPLATES: dict[str, StrategySpec] = {
         ),
         StrategySpec(
             name="crypto-donchian",
-            title="Crypto Donchian ensemble",
+            title="Spot BTC/ETH — multi-horizon Donchian breakout",
             description=(
                 "Nine Donchian breakout models (5 to 360 days) vote on each coin; "
                 "the basket is sized to 25% annual volatility and never above 1x."
@@ -50,7 +50,7 @@ TEMPLATES: dict[str, StrategySpec] = {
         ),
         StrategySpec(
             name="halal-etf-trend",
-            title="Shariah ETF 200-day trend",
+            title="Shariah-screened US equity ETFs — 200-day long/flat trend",
             description="Hold each Shariah-screened US equity ETF while above its 200-day average.",
             universe=["SPUS", "HLAL"],
             signal="sma",
@@ -62,7 +62,7 @@ TEMPLATES: dict[str, StrategySpec] = {
         ),
         StrategySpec(
             name="halal-multi-trend",
-            title="Shariah ETF multi-speed trend, volatility targeted",
+            title="Shariah-screened US equity ETFs — multi-horizon volatility-scaled trend",
             description=(
                 "Hold each Shariah-screened US equity ETF in proportion to the share of five "
                 "trend windows (50 to 250 days) it is above, sized to 12% annual volatility and "
@@ -80,8 +80,29 @@ TEMPLATES: dict[str, StrategySpec] = {
             note=ETF_NOTE,
         ),
         StrategySpec(
+            name="multi-asset-etf-trend-research",
+            title="Multi-asset ETF, multi-horizon trend (research only)",
+            description=(
+                "Research-only diversified trend candidate across screened equity "
+                "and sukuk ETFs. Five trailing trend horizons are blended, volatility scaled "
+                "to 12% and capped at 1x; no claim of validated diversification or alpha."
+            ),
+            universe=["SPUS", "HLAL", "UMMA", "SPWO", "SPSK"],
+            signal="multitrend",
+            lookbacks=[50, 100, 150, 200, 250],
+            target_vol=0.12,
+            vol_window=60,
+            trade_rate=0.25,
+            fee_bps=5,
+            periods_per_year=252,
+            note=(
+                "RESEARCH ONLY: historical ETF coverage is short and screening/purification "
+                "must be verified issuer by issuer. Lifecycle approval is required before capital."
+            ),
+        ),
+        StrategySpec(
             name="halal-etf-rotation",
-            title="Shariah ETF dual momentum",
+            title="Shariah-screened ETFs — 6-month dual-momentum rotation",
             description=(
                 "Hold the two best Shariah ETFs of the last six months, "
                 "but only those that gained; otherwise cash."

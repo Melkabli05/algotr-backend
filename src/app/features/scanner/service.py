@@ -281,7 +281,7 @@ class Scanner:
         self.watch.review_if_due(datetime.now(UTC))
 
     def evaluate(self) -> Evaluation:
-        """Judge the eight variants on the stored panel and keep the result in the audit log."""
+        """Judge the pre-registered variants and keep the result in the audit log."""  # noqa: E501
         snapshots = lists.current(self.sources, self.root / "lists")
         members = {symbol for snapshot in snapshots for symbol in snapshot.symbols}
         versions = lists.versions(snapshots)

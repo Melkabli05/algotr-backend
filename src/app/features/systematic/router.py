@@ -24,6 +24,7 @@ from app.features.systematic import (
     research,
     runs,
     stats,
+    strategy_research,
     trace,
 )
 from app.features.systematic.automation import (
@@ -72,6 +73,12 @@ def get_agents(request: Request) -> agents.AgentDesk:
 
 Scheduler = Annotated[Automation, Depends(get_automation)]
 Agents = Annotated[agents.AgentDesk, Depends(get_agents)]
+
+
+@router.get("/research-catalog")
+def read_research_catalog() -> list[strategy_research.ResearchCandidate]:
+    """Evidence-backed strategy hypotheses, their data gaps and current research status."""
+    return strategy_research.catalogue()
 
 
 @router.get("/overview")

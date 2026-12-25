@@ -99,3 +99,22 @@ Not recommended: more reinforcement learning on two ETFs (measured here and in t
 - **Stock sleeve.** Residual momentum is in shadow. A plain equal-weight hold of the listed names beat every picking variant, so is the sleeve worth its risk at all, or should it become a volatility-scaled hold of the whole list?
 - **Universe.** Revisit SPSK, SPRE, UMMA and SPWO once they have a longer record, or sooner if you accept judging them on the literature alone. Gold stays out unless you decide otherwise.
 - **Online layer.** `universal-portfolios` as is, or a Fixed-Share function with turnover in the loss, when there are experts worth mixing.
+
+
+## Research catalogue added (25 December 2026)
+
+The API now exposes `GET /systematic/research-catalog`. It records the five evidence-backed hypotheses below, their mathematical definition, source literature, data requirements, known data gaps and status. These entries are **not tradeable strategies**; `trading_eligible` remains false for every research hypothesis.
+
+| Research candidate | Implementation state | Gate before any promotion |
+| --- | --- | --- |
+| Market-adjusted residual momentum, 12–1 | Existing `resmom_12_1` retained in shadow | Add point-in-time size/value factor returns and historical eligible universe; do not describe the current market-only residual as full factor residual momentum |
+| Quality / gross profitability | Registered, blocked by data | Restatement-aware point-in-time fundamentals and publication timestamps |
+| Defensive low volatility | New `low_vol_60` scanner score; ranks 60-session annualised realised volatility lower-first inside existing trend/liquidity eligibility | Compare long-only portfolio with the same-universe equal-weight benchmark after costs; point-in-time universe still blocks promotion |
+| Post-earnings announcement drift | Registered, blocked by data | Timestamped earnings surprises and point-in-time consensus estimates; SEC filings alone are insufficient |
+| Multi-asset time-series trend | New `multi-asset-etf-trend-research` template; 50/100/150/200/250-session trend blend, 12% target volatility, 1x cap, 25% partial adjustment | Longer overlapping asset histories, issuer-level Shariah verification, cost calibration and lifecycle gates |
+
+The scanner now counts all 12 pre-registered variants (including low-volatility) in its multiple-testing burden. Its score is a ranking characteristic, not an expected-return forecast. The long-only low-volatility adaptation is not the leveraged long-short Betting Against Beta portfolio from the cited paper.
+
+The multi-asset template is deliberately separate from the existing US equity ETF template. It excludes SPRE because its Shariah eligibility has not been established here; SPSK and each other fund still require issuer-methodology and purification review. Short histories and correlated equity holdings mean the template is research-only until the full evidence gates pass.
+
+The strategy research names are metadata; existing persisted strategy IDs remain unchanged. No existing strategy was renamed in the database, and no new candidate is automatically selected by automation.

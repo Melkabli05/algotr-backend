@@ -1,0 +1,45 @@
+name: Backend CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: algotr
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: algotr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U algotr -d algotr_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql+psycopg://algotr:ci-only@localhost:5432/algotr
+      ALPACA_API_KEY: test
+      ALPACA_API_SECRET: test
+      ALPACA_PAPER: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.14.0"
+          require-checksums: true
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.13
+      - name: Lint, format, types, dependency audit and tests
+        run: uv run --locked poe check

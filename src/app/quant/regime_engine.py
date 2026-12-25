@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 RegimeLabel = Literal["trending", "ranging", "volatile"]
 VolatilityState = Literal["low", "normal", "stressed"]
 
-MODEL_VERSION = "regime-hmm-garch-v1"
+MODEL_VERSION = "regime-hmm-garch-v2"
 MIN_HMM_OBS = 120
 TREND_WINDOW = 90
 TRADING_DAYS = 252

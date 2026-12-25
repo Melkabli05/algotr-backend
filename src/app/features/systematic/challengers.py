@@ -222,3 +222,59 @@ def benchmark_panel(
         model: evaluate(config.model_copy(update={"model": model}), frame, log, run)
         for model in PANEL_MODELS
     }
+
+
+class BenchmarkGroup(BaseModel):
+    comparison_id: str
+    data_hash: str
+    configuration: dict[str, Any]
+    results: list[Status]
+    matched_samples: bool = False
+    trading_eligible: Literal[False] = False
+
+
+def comparisons(log: audit.AuditStore) -> list[BenchmarkGroup]:
+    """Group recorded panel evaluations by identical data and non-model configuration."""
+    groups: dict[str, BenchmarkGroup] = {}
+    for entry in log.entries():
+        if entry.kind not in (ATTEMPT, FINISHED):
+            continue
+        payload = entry.payload
+        model = payload.get("model")
+        if model not in PANEL_MODELS:
+            continue
+        configuration = {k: v for k, v in payload["config"].items() if k != "model"}
+        data_hash = payload["data_hash"]
+        key = audit.digest({"data": data_hash, "config": configuration})
+        group = groups.setdefault(
+            key,
+            BenchmarkGroup(
+                comparison_id=key, data_hash=data_hash, configuration=configuration, results=[]
+            ),
+        )
+        state: Literal["attempted", "evaluated", "blocked_data", "failed"] = "attempted"
+        if entry.kind == FINISHED:
+            state = (
+                "evaluated"
+                if payload["status"] == "ok"
+                else (
+                    "blocked_data"
+                    if "Blocked by data:" in (payload.get("error") or "")
+                    else "failed"
+                )
+            )
+        group.results = [r for r in group.results if r.model != model]
+        group.results.append(
+            Status(model=model, description=MODELS[model], status=state, latest=payload)
+        )
+    for group in groups.values():
+        evaluated = [r for r in group.results if r.status == "evaluated"]
+        hashes = [
+            (r.latest or {}).get("metrics", {}).get("scored_sample_sha256") for r in evaluated
+        ]
+        group.matched_samples = (
+            len(hashes) >= 2
+            and all(isinstance(h, str) and len(h) == 64 for h in hashes)
+            and len(set(hashes)) == 1
+        )
+    return list(reversed(list(groups.values())))

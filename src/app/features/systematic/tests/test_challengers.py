@@ -113,3 +113,22 @@ def test_suite_audits_all_models_without_promoting(tmp_path: Path) -> None:
     assert finrl_lab.known_trials(log, []) == len(results)
     assert all(not status.trading_eligible for status in challengers.catalogue(log))
     assert log.verify().valid
+
+
+def test_comparisons_separate_datasets(tmp_path: Path) -> None:
+    log = audit.AuditLog(tmp_path / "comparisons.jsonl")
+    for dataset in ("first", "second"):
+        for model in ("elastic-net", "lightgbm"):
+            log.record(
+                challengers.FINISHED,
+                {
+                    "model": model,
+                    "data_hash": dataset,
+                    "config": {"model": model, "seed": 1},
+                    "status": "ok",
+                    "metrics": {"rank_ic": 0.1},
+                },
+            )
+    groups = challengers.comparisons(log)
+    assert len(groups) == 2
+    assert all(len(group.results) == 2 and not group.trading_eligible for group in groups)

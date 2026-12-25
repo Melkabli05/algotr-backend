@@ -1,5 +1,6 @@
 """Offline research candidates only. No broker, order, or model-promotion interfaces."""
 
+import hashlib
 from importlib.metadata import version
 
 import numpy as np
@@ -191,6 +192,12 @@ def panel(job: dict) -> dict:
         "catboost": "catboost",
     }[name]
     metrics = ranking_metrics(result, name != "lambdamart")
+    scored = result[["decision_at", "symbol", "forward_excess_return"]].sort_values(
+        ["decision_at", "symbol"]
+    )
+    metrics["scored_sample_sha256"] = hashlib.sha256(
+        scored.to_csv(index=False).encode()
+    ).hexdigest()
     if "feature_return_21" in result:
         # Report the model and momentum comparator on identical, observable rows.
         matched = result.loc[result["feature_return_21"].notna()]

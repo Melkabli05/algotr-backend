@@ -25,6 +25,7 @@ from app.features.systematic import (
     lab,
     navlog,
     outcomes,
+    readiness,
     research,
     runs,
     stats,
@@ -108,6 +109,23 @@ def read_research_catalog() -> list[strategy_research.ResearchCandidate]:
 def read_ai_challengers(automation: Scheduler) -> list[challengers.Status]:
     """Read-only research evidence; never a source of production model approvals."""
     return challengers.catalogue(automation.audit)
+
+
+@router.get("/ai-benchmarks")
+def read_ai_benchmarks(automation: Scheduler) -> list[challengers.BenchmarkGroup]:
+    """Comparable research records, not production rankings or authorization."""
+    return challengers.comparisons(automation.audit)
+
+
+@router.get("/readiness")
+def read_readiness(automation: Scheduler) -> readiness.Readiness:
+    from app.features.portfolio.service import get_account
+
+    try:
+        blocked = get_account(automation.trading, automation.settings.alpaca_paper).trading_blocked
+    except Exception:
+        blocked = None
+    return readiness.assess(automation.status(), blocked)
 
 
 @router.get("/overview")

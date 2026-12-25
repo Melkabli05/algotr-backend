@@ -44,6 +44,12 @@ environment: `uv run poe finrl-setup`. The FinBERT and Kronos model
 weights are fetched in the background on first start (`auto_fetch_models`
 in `.env`; `uv run poe setup` does it up front).
 
+After updating the backend, run `uv run alembic upgrade head` and restart the
+API so new routes and database tables are available. `GET /system/node` reports
+the node's last heartbeat; a stopped or silent node is not started by this
+read-only endpoint. Broker stream problems remain visible until connectivity
+recovers.
+
 ## Layout
 
 | Path | What it holds |

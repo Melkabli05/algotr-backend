@@ -135,8 +135,8 @@ def health(connection: Connection, now: datetime | None = None) -> NodeHealth:
     heartbeat = beat.updated if beat else None
     fresh = heartbeat is not None and (now or datetime.now(UTC)) - heartbeat < HEARTBEAT_STALE
     return NodeHealth(
-        up=fresh and state != "stopped",
-        state=state if fresh or state == "stopped" else "silent",
+        up=fresh and node is not None and state not in ("stopped", "unknown"),
+        state=state if fresh or state in ("stopped", "never started") else "silent",
         mode=node.value.get("mode") if node else None,
         heartbeat=heartbeat,
         open_orders=beat.value.get("open_orders") if beat else None,

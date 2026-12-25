@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
+from app.bridge import node_state
 from app.core.broker import Trading
 from app.core.database import transaction
 from app.core.sidecar import available as sidecar_available
@@ -211,6 +212,13 @@ def order_path(orders: list[Any], entries: list[Any]) -> tuple[list[Stage], dict
         stage("Accepted by Alpaca after creation", accepted, "ms"),
         stage("Filled after acceptance", filled, "s"),
     ], outcomes
+
+
+@router.get("/node")
+def read_node() -> node_state.NodeHealth:
+    """Report the trading node's last heartbeat and state."""
+    with transaction() as database:
+        return node_state.health(database)
 
 
 @router.get("/health")

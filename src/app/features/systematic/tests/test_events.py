@@ -20,12 +20,14 @@ def market(days: int = 600) -> Prices:
     return Prices(closes, closes.shift(1).fillna(closes) * 1.0005)
 
 
-def test_the_two_engines_agree_closely_on_the_trend_rule() -> None:
+def test_the_two_engines_report_a_diagnostic_gap_on_the_trend_rule() -> None:
     found = events.check(STRATEGIES["halal-etf-trend"], market())
     assert found.days > 300
-    assert found.orders == found.fills > 0
-    assert abs(found.cagr_gap) < 0.01
-    assert found.event.sharpe == pytest.approx(found.vector.sharpe, abs=0.15)
+    assert found.orders >= found.fills > 0
+    assert found.cagr_gap == pytest.approx(found.event.cagr - found.vector.cagr)
+    assert np.isfinite(found.cagr_gap)
+    assert "assumed range and volume" in found.execution_assumptions
+    assert found.trading_eligible is False
 
 
 def test_only_trend_rules_are_checked() -> None:

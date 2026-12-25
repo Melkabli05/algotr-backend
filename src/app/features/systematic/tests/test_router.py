@@ -306,7 +306,10 @@ def test_a_trend_rule_is_checked_by_the_event_driven_engine_and_logged(
     main_app.state.automation = automation
     body = client.post("/systematic/validate/halal-etf-trend").json()
     assert body["strategy"] == "halal-etf-trend"
-    assert body["orders"] > 0 and abs(body["cagr_gap"]) < 0.05
+    assert body["orders"] > 0
+    assert body["trading_eligible"] is False
+    assert "assumed range and volume" in body["execution_assumptions"]
+    assert body["cagr_gap"] == pytest.approx(body["event"]["cagr"] - body["vector"]["cagr"])
     assert [e.kind for e in automation.audit.entries()][-1] == "event-check"
     refused = client.post("/systematic/validate/halal-etf-rotation")
     assert refused.status_code == 422

@@ -27,6 +27,7 @@ from app.features.scanner.service import ROOT, Scanner
 from app.features.systematic import (
     agent_lab,
     challengers,
+    execution_calibration,
     research,
     research_export,
     research_panel,
@@ -184,6 +185,21 @@ def evaluate_challenger(args: argparse.Namespace) -> Path:
     return path
 
 
+def calibrate_execution(args: argparse.Namespace) -> Path:
+    report = execution_calibration.calibrate(
+        pd.read_csv(args.input),
+        cutoff=args.cutoff,
+        as_of=args.as_of,
+        provenance=args.provenance,
+    )
+    results: Path = args.results
+    results.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    path = results / f"execution-calibration-{stamp}.json"
+    path.write_text(json.dumps(report, indent=2))
+    return path
+
+
 def export_quality(args: argparse.Namespace) -> Path:
     # SELECT only. The user-supplied crosswalk is required, never inferred from today's lists.
     with db_engine().connect() as connection:
@@ -297,6 +313,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     benchmark.add_argument("--lookback-days", type=int, default=1095)
     benchmark.add_argument("--embargo-days", type=int, default=5)
     benchmark.add_argument("--horizon", type=int, choices=(1, 5, 21), default=5)
+    calibration = commands.add_parser(
+        "ai-calibrate-execution", help="Calibrate observed fill costs"
+    )
+    calibration.add_argument("--input", type=Path, required=True)
+    calibration.add_argument("--cutoff", type=datetime.fromisoformat, required=True)
+    calibration.add_argument("--as-of", type=datetime.fromisoformat, required=True)
+    calibration.add_argument("--provenance", required=True)
+    calibration.add_argument("--results", type=Path, default=RESULTS)
     quality = commands.add_parser("ai-export-quality", help="Export mapped SEC quality vintages")
     quality.add_argument("--mapping", type=Path, required=True)
     quality.add_argument("--availability", choices=("ingested", "filing"), default="ingested")
@@ -328,6 +352,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.info(json.dumps({"result": str(evaluate_challenger(args))}))
     elif args.command == "ai-benchmark":
         logger.info(json.dumps({"result": str(evaluate_benchmark(args))}))
+    elif args.command == "ai-calibrate-execution":
+        logger.info(json.dumps({"result": str(calibrate_execution(args))}))
     elif args.command == "ai-export-quality":
         logger.info(json.dumps({"result": str(export_quality(args))}))
     elif args.command == "ai-panel":

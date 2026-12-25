@@ -87,7 +87,24 @@ by default (`date,symbol,open,high,low,close,volume,close_at,available_at`).
 Only the explicit `--legacy-open-close` fixture diagnostic assumes bar range and
 volume, labeled in the result. Missing overlap in the
 parity statistic returns null rather than a misleading perfect zero. Real OHLCV/quotes,
-venue timestamps, settlement and observed fees/fills are needed for execution calibration.
+venue timestamps, settlement and observed fees/fills are needed for verified parity.
+The existing API's open/close-only comparison is explicitly labeled as a diagnostic.
+
+For observed execution calibration, supply licensed actual fill records with
+`fill_id,asset_class,side,quantity,reference_price,filled_price,fee_usd,decision_at,filled_at,available_at`.
+The reference must have been known and executable at the decision; use actual reported
+fees rather than the existing execution report's modeled crypto fee. The command fits
+per-asset/per-side p90 cost budgets on pre-cutoff available fills, and measures budget
+exceedance on a later decision holdout known by the as-of timestamp. It requires at least
+30 training fills and 10 holdout fills in each group, otherwise reports blocked data.
+
+```sh
+python -m app.jobs ai-calibrate-execution --input actual-fills.csv \
+  --cutoff 2025-01-01T00:00:00Z --as-of 2026-01-01T00:00:00Z \
+  --provenance 'audited execution export with actual fees'
+```
+
+Calibration is not adopted by the trading runtime or risk gates.
 
 ## Research references
 

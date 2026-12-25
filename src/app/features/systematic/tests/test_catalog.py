@@ -9,9 +9,11 @@ from app.features.systematic.catalog import (
     StrategyRegistry,
     backfill_trials,
     open_registry,
+    rule_hash,
     seed,
     spec_hash,
 )
+from app.features.systematic.schemas import StrategySpec
 
 
 def test_until_it_is_read_the_registry_is_the_built_in_templates() -> None:
@@ -67,3 +69,34 @@ def test_a_failed_read_keeps_the_strategies_already_known(
     registry = StrategyRegistry(TEMPLATES)
     assert not registry.refresh()
     assert list(registry) == list(TEMPLATES)
+
+
+def test_legacy_builtin_display_title_is_migrated_without_changing_the_rule(
+    database: Engine,
+) -> None:
+    name = "halal-etf-trend"
+    legacy = TEMPLATES[name].model_copy(update={"title": "Shariah ETF 200-day trend"})
+    with database.begin() as connection:
+        seed(connection, templates={name: legacy})
+        before_trials = backfill_trials(connection)
+        assert seed(connection) == [key for key in TEMPLATES if key != name]
+        row = connection.execute(
+            sa.select(
+                strategy_definitions.c.current_version,
+                strategy_definition_versions.c.spec,
+            )
+            .join(
+                strategy_definition_versions,
+                sa.and_(
+                    strategy_definition_versions.c.name == strategy_definitions.c.name,
+                    strategy_definition_versions.c.version
+                    == strategy_definitions.c.current_version,
+                ),
+            )
+            .where(strategy_definitions.c.name == name)
+        ).one()
+        renamed = StrategySpec.model_validate(row.spec)
+        assert row.current_version == 2
+        assert renamed.title == TEMPLATES[name].title
+        assert rule_hash(renamed) == rule_hash(legacy)
+        assert backfill_trials(connection) == before_trials

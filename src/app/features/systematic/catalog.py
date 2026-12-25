@@ -2,7 +2,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Iterator, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -16,6 +16,14 @@ logger = logging.getLogger(__name__)
 
 CRYPTO_NOTE = "Spot crypto only. Scholarly opinion is divided; check it is acceptable to you."
 ETF_NOTE = "Verify each ETF's Shariah screening and purification with its issuer."
+
+LEGACY_DISPLAY_TITLES = {
+    "btc-trend-200": "Bitcoin 200-day trend",
+    "crypto-donchian": "Crypto Donchian ensemble",
+    "halal-etf-trend": "Shariah ETF 200-day trend",
+    "halal-multi-trend": "Shariah ETF multi-speed trend, volatility targeted",
+    "halal-etf-rotation": "Shariah ETF dual momentum",
+}
 
 TEMPLATES: dict[str, StrategySpec] = {
     spec.name: spec
@@ -210,6 +218,48 @@ def seed(connection: Connection, templates: Mapping[str, StrategySpec] = TEMPLAT
                 spec_hash=spec_hash(spec),
                 note="Built-in template",
             )
+        )
+
+    # Apply display-only title migrations once, and only when the persisted title is the
+    # exact old built-in title. User-customised titles and all trading-rule fields are kept.
+    rows = connection.execute(
+        sa.select(
+            strategy_definitions.c.name,
+            strategy_definitions.c.current_version,
+            strategy_definition_versions.c.spec,
+        )
+        .join(
+            strategy_definition_versions,
+            sa.and_(
+                strategy_definition_versions.c.name == strategy_definitions.c.name,
+                strategy_definition_versions.c.version == strategy_definitions.c.current_version,
+            ),
+        )
+        .where(strategy_definitions.c.name.in_(templates))
+    ).all()
+    for row in rows:
+        legacy_title = LEGACY_DISPLAY_TITLES.get(row.name)
+        template = templates.get(row.name)
+        if template is None or legacy_title is None or row.spec.get("title") != legacy_title:
+            continue
+        current = StrategySpec.model_validate(row.spec)
+        renamed = current.model_copy(update={"title": template.title})
+        next_version = row.current_version + 1
+        now = datetime.now(UTC)
+        connection.execute(
+            sa.insert(strategy_definition_versions).values(
+                name=row.name,
+                version=next_version,
+                spec=renamed.model_dump(mode="json"),
+                spec_hash=spec_hash(renamed),
+                note="Clarify display title; trading rule unchanged.",
+                created=now,
+            )
+        )
+        connection.execute(
+            sa.update(strategy_definitions)
+            .where(strategy_definitions.c.name == row.name)
+            .values(current_version=next_version, updated=now)
         )
     return added
 

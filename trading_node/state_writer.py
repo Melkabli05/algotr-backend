@@ -5,10 +5,12 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+import redis
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection, Engine
 
+from app.bridge import streams
 from app.bridge.fanout import EVENTS, MARKET
 from app.core.tables import (
     node_fills,
@@ -31,8 +33,9 @@ class StateWriter:
     in the same transaction, so a listener never hears of a row it cannot read.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, *, redis_client: redis.Redis | None = None) -> None:
         self.engine = engine
+        self.redis_client = redis_client
         self.queue: queue.Queue[Work | None] = queue.Queue()
         self.thread = threading.Thread(target=self.run, name="node-state-writer", daemon=True)
 
@@ -53,6 +56,11 @@ class StateWriter:
                     event = work(connection)
                     if event is not None:
                         notify(connection, event)
+                if event is not None and self.redis_client is not None:
+                    try:
+                        streams.publish(self.redis_client, EVENTS, event)
+                    except redis.RedisError:
+                        logger.warning("Could not mirror node event to Redis Streams")
             except Exception:
                 logger.exception("The node could not write its state")
 

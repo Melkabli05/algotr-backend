@@ -287,7 +287,7 @@ class Lifecycle:
             reason = "Its parameters or code changed; the new version starts in research"
             self.move(connection, spec.name, row.stage, "research", version.id, "auto", reason, [])
             return self.latest_event(connection, spec.name)
-        found = self.gates_for(connection, spec, row, full, held)
+        found = self.gates_for(connection, spec, row, full, held, closes=closes)
         self.last[spec.name] = (self.now(), found)
         following = NEXT.get(row.stage)
         if following is None or not found or not all(gate.passed for gate in found):
@@ -351,6 +351,35 @@ class Lifecycle:
         )
         logger.info("Strategy %s keeps %s: %s", name, stage, REWORDED)
 
+    @staticmethod
+    def recorded_track(
+        connection: Connection,
+        name: str,
+        version_id: uuid.UUID,
+        since: date,
+        closes: pd.DataFrame,
+        periods_per_year: int,
+    ) -> Track | None:
+        """Daily returns built from actually recorded `strategy_decisions` weights and `closes`.
+
+        Avoids evaluating Shadow/Canary gates solely on regenerated backtest slices. Returns None
+        when fewer than two overlapping sessions exist.
+        """
+        recorded = Lifecycle.decisions(connection, name, version_id, since)
+        if len(recorded) < 2:
+            return None
+        frame = pd.DataFrame.from_dict(recorded, orient="index").fillna(0.0).sort_index()
+        frame.index = pd.to_datetime(frame.index)
+        daily_moves = closes.pct_change()
+        common = frame.index.intersection(daily_moves.index)
+        if len(common) < 2:
+            return None
+        aligned_w = frame.reindex(index=common, columns=daily_moves.columns).fillna(0.0)
+        aligned_r = daily_moves.loc[common].fillna(0.0)
+        # Lag recorded decision weights by one session to avoid look-ahead bias.
+        net = (aligned_w.shift(1).fillna(0.0) * aligned_r).sum(axis=1)
+        return Track(net.iloc[1:], periods_per_year)
+
     def gates_for(
         self,
         connection: Connection,
@@ -358,6 +387,7 @@ class Lifecycle:
         row: Any,
         full: Track,
         held: pd.DataFrame,
+        closes: pd.DataFrame | None = None,
     ) -> list[Gate]:
         since = row.stage_since.date()
         if row.stage == "research":
@@ -365,7 +395,16 @@ class Lifecycle:
         if row.stage == "validated":
             recorded = self.decisions(connection, spec.name, row.version_id, since)
             return [gates.validation_gate(recorded, by_day(held, recorded))]
-        stretch = Track(full.returns.loc[full.returns.index.date >= since], full.periods_per_year)
+        live = (
+            self.recorded_track(
+                connection, spec.name, row.version_id, since, closes, full.periods_per_year
+            )
+            if closes is not None
+            else None
+        )
+        stretch = live or Track(
+            full.returns.loc[full.returns.index.date >= since], full.periods_per_year
+        )
         if row.stage == "shadow":
             return gates.shadow_gate(stretch)
         if row.stage == "canary":

@@ -78,7 +78,7 @@ cmd = "python -m app.jobs ai-evaluate"
 help = "Install opt-in AI research packages in the isolated FinRL environment"
 sequence = [
     { cmd = "uv venv --python 3.13 --allow-existing finrl_sidecar/.venv" },
-    { cmd = "uv pip install --python finrl_sidecar/.venv/bin/python -r finrl_sidecar/requirements.txt -r finrl_sidecar/research-requirements.txt" },
+    { cmd = "uv pip install --torch-backend cpu --python finrl_sidecar/.venv/bin/python -r finrl_sidecar/requirements.txt -r finrl_sidecar/research-requirements.txt" },
 ]
 
 [tool.poe.tasks.news-backfill]
@@ -104,7 +104,7 @@ help = "Install FinRL into its own environment (safe to run again)"
 default_item_type = "cmd"
 sequence = [
     "uv venv --python 3.13 --allow-existing finrl_sidecar/.venv",
-    "uv pip install --python finrl_sidecar/.venv/bin/python -r finrl_sidecar/requirements.txt",
+    "uv pip install --torch-backend cpu --python finrl_sidecar/.venv/bin/python -r finrl_sidecar/requirements.txt",
 ]
 
 [tool.ruff]

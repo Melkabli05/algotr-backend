@@ -4,7 +4,9 @@ finrl @ git+https://github.com/AI4Finance-Foundation/FinRL.git@7e98df461cbc7772f
 # Needed by FinRL modules that its own metadata does not declare.
 gym
 dm-tree
-torch_geometric
+# PyG 2.8 still uses torch.jit.script, removed in PyTorch 2.16.
+torch==2.15.0
+torch_geometric==2.8.1
 optuna
 quantstats
 # FinBERT scores the scanner's headlines in this environment; fetch_finbert.py gets its weights.

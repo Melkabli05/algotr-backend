@@ -40,6 +40,18 @@ def assert_model_license(
         )
 
 
+def assert_pinned_finbert_license(
+    configured_repo: str, *, environment: str, allow_noncommercial: bool = False
+) -> None:
+    """The scanner always loads pinned FinBERT; changing its setting does not change weights."""
+    if configured_repo != REPO:
+        raise RuntimeError(
+            "SENTIMENT_MODEL_REPO does not select a different artifact yet; "
+            "the scanner is pinned to ProsusAI/finbert. Use the offline challenger lab."
+        )
+    assert_model_license(REPO, environment=environment, allow_noncommercial=allow_noncommercial)
+
+
 MODEL = f"{REPO}@{REVISION[:7]}"
 FALLBACK_BELOW = 0.8
 CHUNK = 2000

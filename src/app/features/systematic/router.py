@@ -17,6 +17,7 @@ from app.features.systematic import (
     agent_lab,
     agents,
     backtest,
+    challengers,
     events,
     execution,
     explanations,
@@ -101,6 +102,12 @@ def read_research_catalog() -> list[strategy_research.ResearchCandidate]:
             per_symbol = connection.execute(sa.select(sa.func.min(per_symbol_counts.c.n))).scalar()
             coverage[row.dataset] = (int(row.symbols), int(row.rows), int(per_symbol or 0))
     return strategy_research.catalogue(coverage)
+
+
+@router.get("/ai-challengers")
+def read_ai_challengers(automation: Scheduler) -> list[challengers.Status]:
+    """Read-only research evidence; never a source of production model approvals."""
+    return challengers.catalogue(automation.audit)
 
 
 @router.get("/overview")

@@ -1,0 +1,7 @@
+# Optional research-only packages; never installed by the API startup.
+scikit-learn==1.10.0
+lightgbm==4.7.0
+catboost==1.2.10
+chronos-forecasting==3.0.0
+sb3-contrib==2.9.2
+stable-baselines3==2.9.2

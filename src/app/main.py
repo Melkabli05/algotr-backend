@@ -79,7 +79,7 @@ from app.features.scanner.pg_stores import (
 )
 from app.features.scanner.router import router as scanner_router
 from app.features.scanner.sentiment import MODEL_DIR as FINBERT_DIR
-from app.features.scanner.sentiment import Scorer, assert_model_license
+from app.features.scanner.sentiment import Scorer, assert_pinned_finbert_license
 from app.features.scanner.service import ROOT, Scanner
 from app.features.strategies.router import router as strategies_router
 from app.features.systematic import lab
@@ -125,7 +125,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     if settings.environment == "production" or settings.alpaca_trading_mode == "live":
         await asyncio.to_thread(verify_trading_account, get_trading_client(), settings)
-    assert_model_license(
+    assert_pinned_finbert_license(
         settings.sentiment_model_repo,
         environment=settings.environment,
         allow_noncommercial=settings.allow_noncommercial_models,

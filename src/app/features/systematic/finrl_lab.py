@@ -270,6 +270,8 @@ def known_trials(log: audit.AuditStore, hashes: Sequence[str]) -> int:
     for entry in log.entries():
         if entry.kind in ("finrl", "ai-evaluation"):
             seen.update(entry.payload["result"]["trial_hashes"])
+        elif entry.kind == "ai-challenger-attempt":
+            seen.add(entry.payload["trial_hash"])
     return len(seen)
 
 

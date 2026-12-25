@@ -38,7 +38,14 @@ def available() -> bool:
 
 def sealed_environment(home: Path) -> dict[str, str]:
     """What the FinRL process may see: a path and a scratch home, never a broker or API secret."""
-    return {"PATH": os.defpath, "HOME": str(home), "PYTHONHASHSEED": "0", "OMP_NUM_THREADS": "1"}
+    return {
+        "PATH": os.defpath,
+        "HOME": str(home),
+        "PYTHONHASHSEED": "0",
+        "OMP_NUM_THREADS": "1",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+    }
 
 
 def run_job(

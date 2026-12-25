@@ -1,0 +1,90 @@
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+from pydantic import ValidationError
+
+from app.core import audit, registry, sidecar
+from app.features.systematic import challengers, finrl_lab
+
+
+def config(**kwargs: Any) -> challengers.Config:
+    return challengers.Config.model_validate(
+        {
+            "model": "elastic-net",
+            "since": "2025-03-01",
+            "provenance": "synthetic test fixture",
+            **kwargs,
+        }
+    )
+
+
+def test_trial_and_result_are_recorded_and_counted(tmp_path: Path) -> None:
+    log = audit.AuditLog(tmp_path / "audit.jsonl")
+
+    def run(
+        task: str, params: dict[str, Any], data: dict[str, pd.DataFrame], timeout: float
+    ) -> sidecar.JobResult:
+        assert task == "challenger_panel" and timeout == 7200
+        assert log.entries()[0].kind == challengers.ATTEMPT
+        return sidecar.JobResult(
+            task=task,
+            status="ok",
+            seconds=1,
+            data={"trading_eligible": False, "metrics": {"rows": 100}},
+        )
+
+    for _ in range(2):
+        result = challengers.evaluate(config(), pd.DataFrame({"a": [1]}), log, run)
+        assert result.status == "ok"
+    assert finrl_lab.known_trials(log, []) == 1
+    assert log.verify().valid
+    found = challengers.catalogue(log)[0]
+    assert found.status == "evaluated" and found.trading_eligible is False
+    assert found.latest and found.latest["metrics"]["rows"] == 100
+
+
+def test_reject_result_that_claims_trading_permission(tmp_path: Path) -> None:
+    log = audit.AuditLog(tmp_path / "audit.jsonl")
+
+    def run(*args: Any, **kwargs: Any) -> sidecar.JobResult:
+        return sidecar.JobResult(
+            task="challenger_panel", status="ok", seconds=1, data={"trading_eligible": True}
+        )
+
+    outcome = challengers.evaluate(config(), pd.DataFrame({"a": [1]}), log, run)
+    assert outcome.status == "error"
+    assert challengers.catalogue(log)[0].status == "failed"
+
+
+def test_failed_sidecar_attempt_is_recorded(tmp_path: Path) -> None:
+    log = audit.AuditLog(tmp_path / "audit.jsonl")
+
+    def run(*args: Any, **kwargs: Any) -> sidecar.JobResult:
+        raise RuntimeError("offline")
+
+    assert challengers.evaluate(config(), pd.DataFrame({"a": [1]}), log, run).status == "error"
+    assert finrl_lab.known_trials(log, []) == 1
+
+
+def test_pretrained_cutoff_and_hash_are_mandatory(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="Pinned local artifact"):
+        config(model="chronos-3-mini")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.safetensors").write_bytes(b"synthetic stand-in, not model weights")
+    fields = {
+        "model": "chronos-3-mini",
+        "model_path": model,
+        "artifact_sha256": registry.artifact_hash(str(model)),
+        "artifact_revision": "a" * 40,
+        "artifact_cutoff": date(2026, 12, 6),
+    }
+    with pytest.raises(ValidationError, match="after the declared cutoff"):
+        config(**fields)
+    valid = config(**fields, since="2026-12-07")
+    (model / "model.safetensors").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        challengers.evaluate(valid, pd.DataFrame({"a": [1]}), audit.AuditLog(tmp_path / "log"))

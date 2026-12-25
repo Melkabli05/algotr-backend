@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import pandas as pd
 import truststore
 
 from app.core import audit
@@ -20,9 +21,9 @@ from app.features.lifecycle.service import Lifecycle
 from app.features.scanner import backfill, lists
 from app.features.scanner.news import NewsFeed, NewsRepository, NewsStore
 from app.features.scanner.pg_stores import PostgresNewsRepository, PostgresSentimentStore
-from app.features.scanner.sentiment import Scorer
+from app.features.scanner.sentiment import Scorer, assert_pinned_finbert_license
 from app.features.scanner.service import ROOT, Scanner
-from app.features.systematic import agent_lab, research
+from app.features.systematic import agent_lab, challengers, research
 from app.features.systematic.catalog import STRATEGIES
 from app.quant import history
 
@@ -58,7 +59,17 @@ def lifecycle() -> int:
     return len(moves)
 
 
+def check_sentiment_license() -> None:
+    settings = get_settings()
+    assert_pinned_finbert_license(
+        settings.sentiment_model_repo,
+        environment=settings.environment,
+        allow_noncommercial=settings.allow_noncommercial_models,
+    )
+
+
 def scanner() -> Scanner:
+    check_sentiment_license()
     backend = get_settings().state_backend
     headlines: NewsRepository
     if backend == "postgres":
@@ -95,8 +106,26 @@ def evaluate() -> dict[str, bool]:
     return {group.name: group.verdict.eligible for group in outcome.groups}
 
 
+def evaluate_challenger(args: argparse.Namespace) -> Path:
+    config = challengers.Config.model_validate(
+        {key: value for key, value in vars(args).items() if key in challengers.Config.model_fields}
+    )
+    backend = get_settings().state_backend
+    log_store = audit.audit_log(backend, db_engine() if backend == "postgres" else None)
+    outcome = challengers.evaluate(config, pd.read_csv(args.input), log_store)
+    if outcome.status != "ok":
+        raise RuntimeError(outcome.error or "AI challenger evaluation failed")
+    results: Path = args.results
+    results.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    path = results / f"ai-{config.model}-{stamp}.json"
+    path.write_text(outcome.model_dump_json(indent=2))
+    return path
+
+
 def news_backfill(since: date) -> dict[str, int]:
     """Fetch the Shariah-listed stocks' headlines back to `since`, then score them with FinBERT."""
+    check_sentiment_license()
     headlines = NewsStore(ROOT / "news.sqlite")
     feed = NewsFeed(get_news_client(), headlines)
     members = {s for snap in lists.current(lists.SOURCES, ROOT / "lists") for s in snap.symbols}
@@ -109,6 +138,7 @@ def news_backfill(since: date) -> dict[str, int]:
 def sentiment_uncertainty() -> dict[str, float | int | None]:
     """Measure the uncertainty of every headline scored before it was kept, then calibrate
     the gate on all of them."""
+    check_sentiment_license()
     scorer = Scorer(NewsStore(ROOT / "news.sqlite"))
     measured = 0
     while done := scorer.measure():
@@ -128,6 +158,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     one.add_argument("--results", type=Path, default=RESULTS)
     commands.add_parser("lifecycle", help="Apply the lifecycle's gates now")
     commands.add_parser("ai-evaluate", help="Judge the agents by the gates (about 80 minutes)")
+    challenger = commands.add_parser("ai-challenger", help="Offline, research-only AI evaluation")
+    challenger.add_argument("model", choices=sorted(challengers.MODELS))
+    challenger.add_argument("--input", type=Path, required=True)
+    challenger.add_argument("--since", type=date.fromisoformat, required=True)
+    challenger.add_argument("--provenance", required=True)
+    challenger.add_argument("--results", type=Path, default=RESULTS)
+    challenger.add_argument("--seed", type=int, default=1)
+    challenger.add_argument("--lookback-days", type=int, default=1095)
+    challenger.add_argument("--embargo-days", type=int, default=5)
+    challenger.add_argument("--horizon", type=int, choices=(1, 5, 21), default=5)
+    challenger.add_argument("--context", type=int, default=256)
+    challenger.add_argument("--model-path", type=Path)
+    challenger.add_argument("--artifact-sha256")
+    challenger.add_argument("--artifact-revision")
+    challenger.add_argument("--artifact-cutoff", type=date.fromisoformat)
+    challenger.add_argument("--cost-bps", type=float, default=5)
+    challenger.add_argument("--timesteps", type=int, default=30000)
+    challenger.add_argument("--training-data-license")
     news = commands.add_parser("news-backfill", help="Fetch and score past headlines")
     news.add_argument("--since", type=date.fromisoformat, default=date(2020, 5, 1))
     commands.add_parser(
@@ -141,6 +189,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.info(json.dumps({"moves": lifecycle()}))
     elif args.command == "ai-evaluate":
         logger.info(json.dumps({"eligible": evaluate()}))
+    elif args.command == "ai-challenger":
+        logger.info(json.dumps({"result": str(evaluate_challenger(args))}))
     elif args.command == "sentiment-uncertainty":
         logger.info(json.dumps(sentiment_uncertainty()))
     else:

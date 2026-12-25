@@ -74,6 +74,13 @@ sequence = ["lint", "format-check", "types", "deps", "test"]
 help = "Judge the PPO, SAC and A2C agents and their UCB1 ensemble by the lab gates (about 80 minutes)"
 cmd = "python -m app.jobs ai-evaluate"
 
+[tool.poe.tasks.ai-challengers-setup]
+help = "Install opt-in AI research packages in the isolated FinRL environment"
+sequence = [
+    { cmd = "uv venv --python 3.13 --allow-existing finrl_sidecar/.venv" },
+    { cmd = "uv pip install --python finrl_sidecar/.venv/bin/python -r finrl_sidecar/requirements.txt -r finrl_sidecar/research-requirements.txt" },
+]
+
 [tool.poe.tasks.news-backfill]
 help = "Fetch the Shariah-listed stocks' headlines back to May 2020 and score them (resumable; an hour or more)"
 cmd = "python -m app.jobs news-backfill"

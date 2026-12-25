@@ -643,3 +643,21 @@ strategy_graveyard = sa.Table(
     sa.Index("strategy_graveyard_hash_idx", "spec_hash"),
     schema=PLATFORM,
 )
+
+portfolios = sa.Table(
+    "portfolios",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("created", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("name", sa.String(64), nullable=False, unique=True),
+    sa.Column("shariah_standard", sa.String(32), nullable=False, server_default="AAOIFI_21"),
+    sa.Column("capital_usd", sa.Float, nullable=False),
+    sa.Column("max_gross", sa.Float, nullable=False, server_default="1.0"),
+    sa.Column("max_drawdown", sa.Float, nullable=False, server_default="0.15"),
+    sa.Column("max_single_name", sa.Float, nullable=False, server_default="0.15"),
+    sa.Column("cash_reserve_ratio", sa.Float, nullable=False, server_default="0.10"),
+    sa.Column("allowed_strategies", JSONB, nullable=False, server_default="[]"),
+    sa.Column("active", sa.Boolean, nullable=False, server_default="true"),
+    sa.CheckConstraint("max_gross > 0 and max_gross <= 1.0", name="portfolio_max_gross"),
+    schema=PLATFORM,
+)

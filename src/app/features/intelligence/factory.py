@@ -40,6 +40,8 @@ class ExperimentRequest(BaseModel, frozen=True):
     train_fraction: float = Field(default=0.60, ge=0.20, le=0.85)
     trials: int = Field(default=1, ge=1)
     thresholds: AcceptanceThresholds = Field(default_factory=AcceptanceThresholds)
+    archive_on_reject: bool = False
+    hypothesis: str | None = None
 
 
 class ExperimentVerdict(BaseModel, frozen=True):
@@ -60,6 +62,8 @@ class ExperimentVerdict(BaseModel, frozen=True):
     information_ratio: float
     regime_breakdown: list[RegimePerformance]
     reasons: list[str]
+    prior_graveyard_hits: int = 0
+    archived_graveyard_id: str | None = None
 
 
 def _causal_regimes(closes: pd.Series) -> pd.Series:

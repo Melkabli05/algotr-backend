@@ -1,12 +1,24 @@
 """Read-only and decision-evaluation API routes for the Algotr Intelligence Core."""
 
+from datetime import date
+
+import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.core.broker import CryptoData, StockData
 from app.core.database import transaction
-from app.features.intelligence import copilot, counterfactual, graveyard, replay, roles, service
+from app.features.intelligence import (
+    copilot,
+    counterfactual,
+    graveyard,
+    laboratory,
+    portfolios,
+    replay,
+    roles,
+    service,
+)
 from app.features.intelligence import decision as decision_service
 from app.features.intelligence import factory as research_factory
 from app.features.intelligence.copilot import CopilotAnswer, CopilotQuestion
@@ -14,9 +26,16 @@ from app.features.intelligence.counterfactual import CounterfactualOutcome
 from app.features.intelligence.decision import DecisionRequest, TradeDecision
 from app.features.intelligence.factory import ExperimentRequest, ExperimentVerdict
 from app.features.intelligence.graveyard import GraveyardEntry, GraveyardRecordRequest
+from app.features.intelligence.laboratory import LaboratoryReport
+from app.features.intelligence.portfolios import (
+    PortfolioCreateRequest,
+    PortfolioPolicyCheck,
+    PortfolioProfile,
+)
 from app.features.intelligence.replay import ReplayManifest
 from app.features.intelligence.roles import RoleDispatchRequest, RoleDispatchResult
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
+from app.features.risk.sectors import SectorMap
 from app.features.systematic import backtest
 from app.features.systematic.catalog import STRATEGIES
 from app.features.systematic.schemas import StrategySpec
@@ -25,25 +44,87 @@ from app.quant import (
     conformal,
     cross_market,
     dna,
+    events,
     history,
+    knowledge_graph,
     marketplace,
     opportunities,
     scenarios,
     tail_risk,
+    uncertainty,
 )
 from app.quant.attribution import StressReport
 from app.quant.capacity import CapacityReport
 from app.quant.conformal import ExecutionCostEstimate
 from app.quant.cross_market import CrossMarketSnapshot
 from app.quant.dna import SimilarityPair, StrategyDNA
+from app.quant.events import EventStudyResult
+from app.quant.knowledge_graph import ImpactExposure, KnowledgeGraphSnapshot
 from app.quant.marketplace import CapitalProposal, MarketplaceAllocation
 from app.quant.opportunities import Opportunity
 from app.quant.portfolio_engine import SleeveAllocation
 from app.quant.regime_engine import RegimeSnapshot
-from app.quant.scenarios import DigitalTwinReport
+from app.quant.scenarios import CashFlowPlan, DigitalTwinReport
 from app.quant.tail_risk import CopulaTailDependence, EvtTailEstimate
+from app.quant.uncertainty import UncertaintyAssessment
 
 router = APIRouter(prefix="/intelligence", tags=["intelligence"])
+
+
+class EventStudyRequest(BaseModel, frozen=True):
+    symbol: str = Field(min_length=1, max_length=32)
+    benchmark: str = Field(default="SPUS", min_length=1, max_length=32)
+    event_dates: list[date] = Field(min_length=1)
+    estimation_window: int = Field(default=60, ge=10, le=500)
+    pre_window: int = Field(default=1, ge=0, le=20)
+    post_window: int = Field(default=5, ge=1, le=60)
+
+
+class UncertaintyRequest(BaseModel, frozen=True):
+    predictions: list[float] = Field(min_length=1)
+    training_features: list[list[float]] | None = None
+    point_features: list[float] | None = None
+    scale: float = Field(default=0.02, gt=0.0)
+    max_uncertainty: float = Field(default=0.75, gt=0.0, le=1.0)
+
+
+class CashFlowRequest(BaseModel, frozen=True):
+    initial_capital: float = Field(ge=0.0)
+    annual_return: float
+    annual_vol: float = Field(ge=0.0)
+    monthly_contribution: float = 0.0
+    monthly_withdrawal: float = 0.0
+    reserve_ratio: float = Field(default=0.10, ge=0.0, lt=1.0)
+    months: int = Field(default=36, ge=1, le=600)
+    paths: int = Field(default=1000, ge=100, le=20_000)
+    seed: int = 42
+
+
+class KnowledgeGraphRequest(BaseModel, frozen=True):
+    strategy_weights: dict[str, dict[str, float]]
+    etf_holdings: dict[str, dict[str, float]] | None = None
+    compliance_statuses: dict[str, str] | None = None
+    corr_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    blast_from: str | None = None
+    max_hops: int = Field(default=2, ge=1, le=5)
+
+
+class KnowledgeGraphResponse(BaseModel, frozen=True):
+    graph: KnowledgeGraphSnapshot
+    blast_radius: list[ImpactExposure]
+
+
+class LaboratoryRequest(BaseModel, frozen=True):
+    strategies: list[str] = Field(min_length=1)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=500.0)
+    initial_equity: float = Field(default=100_000.0, gt=0.0)
+    clone_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+
+
+class PortfolioPolicyRequest(BaseModel, frozen=True):
+    strategy: str = Field(min_length=1, max_length=64)
+    proposed_weight: float = Field(ge=0.0, le=1.0)
+    current_gross: float = Field(ge=0.0, le=1.0)
 
 
 class DnaRequest(BaseModel, frozen=True):
@@ -322,7 +403,7 @@ def evaluate_research_experiment(
             bench_df = history.cached_closes(stocks, crypto, [bench_name])
             if bench_name in bench_df.columns:
                 benchmark_closes = bench_df[bench_name]
-        return research_factory.run_experiment(
+        verdict = research_factory.run_experiment(
             spec,
             prices.closes,
             opens=prices.opens,
@@ -330,6 +411,34 @@ def evaluate_research_experiment(
             train_fraction=request.train_fraction,
             trials=request.trials,
             thresholds=request.thresholds,
+        )
+        spec_dump = spec.model_dump(mode="json")
+        prior_hits = 0
+        archived_id: str | None = None
+        with transaction() as connection:
+            prior_hits = len(graveyard.find_prior_failures(connection, spec_dump))
+            if not verdict.approved and request.archive_on_reject:
+                entry = graveyard.bury_strategy(
+                    connection,
+                    GraveyardRecordRequest(
+                        strategy_name=spec.name,
+                        hypothesis=request.hypothesis
+                        or f"Research factory evaluation of {spec.name}",
+                        spec=spec_dump,
+                        metrics={
+                            "net_sharpe": verdict.net_sharpe,
+                            "net_cagr": verdict.net_cagr,
+                            "max_drawdown": verdict.max_drawdown,
+                            "deflated_sharpe": verdict.deflated_sharpe,
+                            "turnover_annual": verdict.turnover_annual,
+                        },
+                        failure_reasons=verdict.reasons or ["Rejected by acceptance thresholds"],
+                        retired_from="research",
+                    ),
+                )
+                archived_id = str(entry.id)
+        return verdict.model_copy(
+            update={"prior_graveyard_hits": prior_hits, "archived_graveyard_id": archived_id}
         )
     except (ValueError, history.NotEnoughHistoryError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -582,3 +691,143 @@ def dispatch_role_agent(request: RoleDispatchRequest) -> RoleDispatchResult:
     """Invoke a permission-scoped AI analyst role grounded solely in persisted Postgres state."""
     with transaction() as connection:
         return roles.dispatch_agent(connection, request)
+
+
+@router.post("/events")
+def run_event_study(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: EventStudyRequest,
+) -> EventStudyResult:
+    """Run a MacKinlay (1997) market-model event study over historical event dates."""
+    sym = request.symbol.upper()
+    bench = request.benchmark.upper()
+    try:
+        closes = history.cached_closes(stocks, crypto, sorted({sym, bench}))
+        if sym not in closes.columns or bench not in closes.columns:
+            raise ValueError(f"Missing close history for {sym} or {bench}")
+        rets = closes.pct_change().dropna(how="all")
+        return events.event_study(
+            rets[sym],
+            rets[bench],
+            request.event_dates,
+            estimation_window=request.estimation_window,
+            pre_window=request.pre_window,
+            post_window=request.post_window,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/uncertainty")
+def evaluate_uncertainty(request: UncertaintyRequest) -> UncertaintyAssessment:
+    """Combine ensemble prediction spread and optional Mahalanobis OOD distance."""
+    try:
+        ood_dist = 0.0
+        feat_dim = 1
+        if request.training_features is not None and request.point_features is not None:
+            train = np.asarray(request.training_features, dtype=float)
+            det = uncertainty.OodDetector().fit(train)
+            feat_dim = det.dim_
+            ood_dist = det.distance(request.point_features)
+        return uncertainty.assess_uncertainty(
+            request.predictions,
+            ood_distance=ood_dist,
+            feature_dim=feat_dim,
+            scale=request.scale,
+            max_uncertainty=request.max_uncertainty,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/cash-flow")
+def forecast_cash_flows(request: CashFlowRequest) -> CashFlowPlan:
+    """Simulate monthly portfolio balances with contributions, withdrawals, and reserve ratio."""
+    try:
+        return scenarios.project_cash_flows(
+            request.initial_capital,
+            request.annual_return,
+            request.annual_vol,
+            monthly_contribution=request.monthly_contribution,
+            monthly_withdrawal=request.monthly_withdrawal,
+            reserve_ratio=request.reserve_ratio,
+            months=request.months,
+            paths=request.paths,
+            seed=request.seed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/knowledge-graph")
+def compute_knowledge_graph(request: KnowledgeGraphRequest) -> KnowledgeGraphResponse:
+    """Build a financial knowledge graph and optionally compute blast-radius exposures."""
+    graph = knowledge_graph.build_knowledge_graph(
+        strategy_weights=request.strategy_weights,
+        sector_of=SectorMap().sector_of,
+        etf_holdings=request.etf_holdings,
+        corr_threshold=request.corr_threshold,
+        compliance_statuses=request.compliance_statuses,
+    )
+    radius = (
+        knowledge_graph.blast_radius(graph, request.blast_from, max_hops=request.max_hops)
+        if request.blast_from is not None
+        else []
+    )
+    return KnowledgeGraphResponse(graph=graph, blast_radius=radius)
+
+
+@router.post("/laboratory")
+def run_digital_laboratory(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: LaboratoryRequest,
+) -> LaboratoryReport:
+    """Run a head-to-head Digital Market Laboratory competition under identical assumptions."""
+    unknown = [name for name in request.strategies if name not in STRATEGIES]
+    if unknown:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown strategies: {', '.join(sorted(unknown))}"
+        )
+    specs = [STRATEGIES[name] for name in request.strategies]
+    universe = sorted({sym for spec in specs for sym in spec.universe})
+    try:
+        prices = history.cached_prices(stocks, crypto, universe)
+        return laboratory.run_laboratory(
+            specs,
+            prices.closes,
+            opens=prices.opens,
+            fee_bps=request.fee_bps,
+            initial_equity=request.initial_equity,
+            clone_threshold=request.clone_threshold,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/portfolios")
+def create_portfolio_profile(request: PortfolioCreateRequest) -> PortfolioProfile:
+    """Create an isolated portfolio profile with its own risk, reserve, and Shariah mandate."""
+    with transaction() as connection:
+        return portfolios.create_portfolio(connection, request)
+
+
+@router.get("/portfolios")
+def read_portfolio_profiles() -> list[PortfolioProfile]:
+    """List all configured isolated portfolio mandates."""
+    with transaction() as connection:
+        return portfolios.list_portfolios(connection)
+
+
+@router.post("/portfolios/{name}/check-policy")
+def check_policy_for_portfolio(name: str, request: PortfolioPolicyRequest) -> PortfolioPolicyCheck:
+    """Validate whether a proposed weight fits inside portfolio `name`'s isolated policy."""
+    with transaction() as connection:
+        return portfolios.check_portfolio_policy(
+            connection,
+            name,
+            strategy=request.strategy,
+            proposed_weight=request.proposed_weight,
+            current_gross=request.current_gross,
+        )

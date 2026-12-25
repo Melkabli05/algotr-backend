@@ -12,6 +12,7 @@ from app.features.compliance.service import (
     EvaluateRequest,
     HeldImpact,
     HeldScreening,
+    ShariahAuditReport,
     VerdictRecord,
 )
 from app.features.compliance.standards import (
@@ -86,3 +87,13 @@ def read_impact(
 def compare_methodologies(snapshot: FundamentalsSnapshot) -> MethodologyComparison:
     """Compare a fundamentals snapshot across AAOIFI 21, DJIM, S&P Shariah, and MSCI Islamic."""
     return standards.compare_standards(snapshot)
+
+
+@router.get("/audit-report")
+def read_audit_report(
+    standard: StandardName = "AAOIFI_21",
+    limit: int = Query(default=100, ge=1, le=500),
+) -> ShariahAuditReport:
+    """Generate a downloadable Shariah compliance audit report summarizing latest verdicts."""
+    with transaction() as connection:
+        return service.audit_report(connection, standard=standard, limit=limit)

@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 
 import sqlalchemy as sa
@@ -169,3 +169,59 @@ def portfolio_impact(
             )
         )
     return impacts
+
+
+class ShariahAuditReport(BaseModel, frozen=True):
+    """Point-in-time summary of compliance status across all screened issuers."""
+
+    generated_at: datetime
+    standard: StandardName
+    total_verdicts: int
+    compliant_count: int
+    watch_count: int
+    breached_count: int
+    non_compliant_symbols: list[str]
+    recent_verdicts: list[VerdictRecord]
+
+
+def audit_report(
+    connection: Connection,
+    *,
+    standard: StandardName = "AAOIFI_21",
+    limit: int = 100,
+) -> ShariahAuditReport:
+    """Build an auditable summary report of latest compliance verdict per symbol."""
+    rows = (
+        connection.execute(
+            sa.select(compliance_verdicts)
+            .where(compliance_verdicts.c.standard == standard)
+            .order_by(
+                compliance_verdicts.c.as_of.desc(),
+                compliance_verdicts.c.recorded_at.desc(),
+                compliance_verdicts.c.id.desc(),
+            )
+            .limit(max(limit * 4, 200))
+        )
+        .mappings()
+        .all()
+    )
+    records = [VerdictRecord.model_validate(dict(row)) for row in rows]
+    latest_by_symbol: dict[str, VerdictRecord] = {}
+    for rec in records:
+        if rec.symbol not in latest_by_symbol:
+            latest_by_symbol[rec.symbol] = rec
+
+    compliant = sum(1 for r in latest_by_symbol.values() if r.status == "compliant")
+    watch = sum(1 for r in latest_by_symbol.values() if r.status == "watch")
+    breached = sorted(sym for sym, r in latest_by_symbol.items() if not r.allowed)
+
+    return ShariahAuditReport(
+        generated_at=datetime.now(UTC),
+        standard=standard,
+        total_verdicts=len(latest_by_symbol),
+        compliant_count=compliant,
+        watch_count=watch,
+        breached_count=len(breached),
+        non_compliant_symbols=breached,
+        recent_verdicts=records[:limit],
+    )

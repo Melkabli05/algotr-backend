@@ -173,4 +173,138 @@ def test_collect_evidence_reads_persisted_state(
     assert len(body["recent_drift"]) == 1
     assert len(body["recent_compliance_verdicts"]) == 1
     assert body["recent_arbiter"] is None
+    assert body["recent_decisions"] == []
     assert isinstance(service.collect_evidence, object)
+
+
+def test_digital_twin_endpoint_returns_report_and_rejects_empty(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        history,
+        "cached_closes",
+        lambda s, c, names: _synthetic_prices(list(names), n=180).closes,
+    )
+    empty = client.post("/intelligence/digital-twin", json={"weights": {}})
+    assert empty.status_code == 422
+
+    ok = client.post(
+        "/intelligence/digital-twin",
+        json={"weights": {"SPUS": 0.6, "SPSK": 0.4}, "paths": 300, "seed": 5},
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert len(body["what_ifs"]) == 5
+    assert body["distribution"]["paths"] == 300
+    assert body["gross_exposure"] == pytest.approx(1.0)
+
+
+def test_evaluate_decision_gates_and_persists_records(
+    client: TestClient,
+    database: sa.engine.Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    prices = _synthetic_prices(["SPUS", "SPSK"], n=180)
+    monkeypatch.setattr(history, "cached_closes", lambda s, c, names: prices.closes)
+
+    @contextmanager
+    def test_tx() -> Iterator[sa.Connection]:
+        with database.begin() as conn:
+            yield conn
+
+    monkeypatch.setattr(intel_router, "transaction", test_tx)
+
+    # 1. Fail-closed reject when no Shariah verdict exists.
+    unscreened = client.post(
+        "/intelligence/evaluate-decision",
+        json={
+            "instrument": "SPUS",
+            "strategy": "halal-etf-trend",
+            "proposed_weight": 0.10,
+            "as_of": "2026-07-01",
+        },
+    )
+    assert unscreened.status_code == 200
+    u_body = unscreened.json()
+    assert u_body["action"] == "reject"
+    assert u_body["authorized"] is False
+    assert u_body["shariah_assessment"]["status"] == "unscreened"
+
+    # Seed compliant point-in-time verdict for SPUS.
+    with database.begin() as conn:
+        conn.execute(
+            sa.insert(compliance_verdicts).values(
+                symbol="SPUS",
+                standard="AAOIFI_21",
+                as_of=date(2026, 6, 30),
+                status="compliant",
+                allowed=True,
+                business_passed=True,
+                source="edgar",
+                rationale="Passed AAOIFI 21 screen",
+            )
+        )
+
+    # 2. Do nothing when uncertainty exceeds ceiling.
+    uncertain = client.post(
+        "/intelligence/evaluate-decision",
+        json={
+            "instrument": "SPUS",
+            "strategy": "halal-etf-trend",
+            "proposed_weight": 0.10,
+            "uncertainty_override": 0.92,
+            "max_uncertainty": 0.85,
+            "as_of": "2026-07-01",
+        },
+    )
+    assert uncertain.status_code == 200
+    assert uncertain.json()["action"] == "do_nothing"
+    assert uncertain.json()["authorized"] is False
+
+    # 3. Reject when proposed + current violates 100% cash-only gross cap.
+    levered = client.post(
+        "/intelligence/evaluate-decision",
+        json={
+            "instrument": "SPUS",
+            "strategy": "halal-etf-trend",
+            "proposed_weight": 0.20,
+            "current_weights": {"SPSK": 0.90},
+            "uncertainty_override": 0.20,
+            "max_single_name": 1.0,
+            "as_of": "2026-07-01",
+        },
+    )
+    assert levered.status_code == 200
+    l_body = levered.json()
+    assert l_body["action"] == "reject"
+    assert l_body["risk_assessment"]["approved"] is False
+
+    # 4. Authorize valid decision and verify it persists to /decisions & /evidence.
+    auth = client.post(
+        "/intelligence/evaluate-decision",
+        json={
+            "instrument": "SPUS",
+            "strategy": "halal-etf-trend",
+            "proposed_weight": 0.10,
+            "uncertainty_override": 0.25,
+            "cost_bps": 10.0,
+            "as_of": "2026-07-01",
+        },
+    )
+    assert auth.status_code == 200
+    a_body = auth.json()
+    assert a_body["action"] == "authorize"
+    assert a_body["authorized"] is True
+    assert a_body["transaction_cost_drag"] == pytest.approx(0.10 * 10.0 / 10_000.0)
+
+    listed = client.get("/intelligence/decisions?limit=10")
+    assert listed.status_code == 200
+    items = listed.json()
+    assert len(items) == 4
+    assert {item["action"] for item in items} == {"reject", "do_nothing", "authorize"}
+
+    ev = client.get("/intelligence/evidence?limit=5")
+    assert ev.status_code == 200
+    assert len(ev.json()["recent_decisions"]) == 4

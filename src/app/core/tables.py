@@ -604,3 +604,21 @@ news_article_symbols = sa.Table(
     sa.Index("news_article_symbols_symbol_idx", "symbol", "article_id"),
     schema=PLATFORM,
 )
+
+DECISION_ACTIONS = ("authorize", "do_nothing", "reject")
+
+decisions = sa.Table(
+    "decisions",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("created", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("as_of", sa.Date, nullable=False),
+    sa.Column("instrument", sa.String(32), nullable=False, index=True),
+    sa.Column("strategy", sa.String(64), nullable=False, index=True),
+    sa.Column("action", sa.String(16), nullable=False),
+    sa.Column("authorized", sa.Boolean, nullable=False),
+    sa.Column("proposed_weight", sa.Float, nullable=False),
+    sa.Column("payload", JSONB, nullable=False),
+    sa.CheckConstraint(f"action in {DECISION_ACTIONS}", name="decision_action"),
+    schema=PLATFORM,
+)

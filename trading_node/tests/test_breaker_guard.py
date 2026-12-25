@@ -46,3 +46,41 @@ def test_factory_limit_store_respects_state_backend(database: sa.engine.Engine) 
 
     pg = Settings(alpaca_api_key="PK123", alpaca_api_secret="secret", state_backend="postgres")
     assert isinstance(factory.limit_store(pg, database), PostgresLimitStore)
+
+
+def test_node_breaker_guard_checks_uncertainty_stale_feed_and_slippage(
+    database: sa.engine.Engine,
+) -> None:
+    guard = NodeBreakerGuard(
+        database,
+        GuardThresholds(max_uncertainty=0.80, max_stale_seconds=60.0, max_slippage_bps=50.0),
+    )
+    ok, reason = guard.check_uncertainty(0.50)
+    assert ok is True
+    assert reason is None
+
+    ok_high, reason_high = guard.check_uncertainty(0.85)
+    assert ok_high is False
+    assert reason_high is not None and "Uncertainty" in reason_high
+
+    ok_nan, reason_nan = guard.check_uncertainty(float("nan"))
+    assert ok_nan is False
+    assert reason_nan is not None and "Non-finite" in reason_nan
+
+    now = datetime(2026, 6, 1, 15, 0, tzinfo=UTC)
+    assert guard.check_stale_feed(now - timedelta(seconds=30), now) == []
+    stale = guard.check_stale_feed(now - timedelta(seconds=90), now)
+    assert len(stale) == 1
+    assert "stale" in stale[0]
+    with database.connect() as connection:
+        assert breakers.stopped(connection) is not None
+
+    # Fresh database check for slippage guard (buy fill well above expected trips system breaker).
+    assert guard.check_execution_slippage(100.0, 100.20, "buy", now) == []
+    assert guard.check_execution_slippage(100.0, 101.00, "sell", now) == []  # favorable fill
+    slip = guard.check_execution_slippage(100.0, 100.75, "buy", now)
+    assert len(slip) == 1
+    assert "slippage" in slip[0]
+    slip_sell = guard.check_execution_slippage(100.0, 99.20, "sell", now)
+    assert len(slip_sell) == 1
+    assert "sell" in slip_sell[0]

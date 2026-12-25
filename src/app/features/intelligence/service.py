@@ -11,6 +11,7 @@ from app.core.tables import (
     arbiter_runs,
     breakers,
     compliance_verdicts,
+    decisions,
     model_drift,
     order_commands,
     trading_state,
@@ -44,6 +45,7 @@ class EvidenceDossier(BaseModel, frozen=True):
     recent_drift: list[dict[str, Any]]
     recent_arbiter: dict[str, Any] | None
     recent_compliance_verdicts: list[dict[str, Any]]
+    recent_decisions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def regime_for(symbol: str, closes: pd.DataFrame) -> RegimeSnapshot:
@@ -173,6 +175,22 @@ def collect_evidence(connection: Connection, *, limit: int = 10) -> EvidenceDoss
     ).mappings()
     recent_verdicts: list[dict[str, Any]] = [dict(row) for row in verdict_rows]
 
+    decision_rows = connection.execute(
+        sa.select(
+            decisions.c.id,
+            decisions.c.created,
+            decisions.c.as_of,
+            decisions.c.instrument,
+            decisions.c.strategy,
+            decisions.c.action,
+            decisions.c.authorized,
+            decisions.c.proposed_weight,
+        )
+        .order_by(decisions.c.created.desc(), decisions.c.id.desc())
+        .limit(limit)
+    ).mappings()
+    recent_decisions_list: list[dict[str, Any]] = [dict(row) for row in decision_rows]
+
     return EvidenceDossier(
         halted=halted,
         halt_reason=halt_reason,
@@ -181,4 +199,5 @@ def collect_evidence(connection: Connection, *, limit: int = 10) -> EvidenceDoss
         recent_drift=recent_drift,
         recent_arbiter=recent_arbiter,
         recent_compliance_verdicts=recent_verdicts,
+        recent_decisions=recent_decisions_list,
     )

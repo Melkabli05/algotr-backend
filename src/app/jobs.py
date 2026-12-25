@@ -14,6 +14,8 @@ from app.core.broker import (
     get_stock_data_client,
     get_trading_client,
 )
+from app.core.database import engine as db_engine
+from app.core.settings import get_settings
 from app.features.lifecycle.service import Lifecycle
 from app.features.scanner import backfill, lists
 from app.features.scanner.news import NewsFeed, NewsStore
@@ -67,10 +69,16 @@ def scanner() -> Scanner:
 
 def evaluate() -> dict[str, bool]:
     """Judge the agents and their ensemble by the gates, with the market's headline mood."""
+    backend = get_settings().state_backend
+    log_store = (
+        audit.audit_log("postgres", db_engine())
+        if backend == "postgres"
+        else audit.audit_log("local")
+    )
     outcome = agent_lab.evaluate(
         get_stock_data_client(),
         get_crypto_data_client(),
-        audit.AuditLog(audit.AUDIT_PATH),
+        log_store,
         agent_lab.AiConfig(kronos=(agent_lab.KRONOS_DIR / "revision.json").exists()),
         mood=scanner(),
     )

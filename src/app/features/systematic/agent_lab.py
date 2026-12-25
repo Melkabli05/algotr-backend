@@ -94,7 +94,7 @@ def job_list(config: AiConfig, dates: list[str]) -> list[tuple[str, int]]:
 def evaluate(
     stocks: StockHistoricalDataClient,
     crypto: CryptoHistoricalDataClient,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
     config: AiConfig | None = None,
     workers: int | None = None,
     run: agents.RunJob = sidecar.run_job,
@@ -157,7 +157,7 @@ def assemble(
     outcomes: list[sidecar.JobResult],
     retrains: int,
     started: float,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
 ) -> AiEvaluation:
     """Judge the runs by the five gates, with the ensemble built from each seed's agents."""
     closes = data.pivot(index="date", columns="tic", values="close")[agents.UNIVERSE]
@@ -295,7 +295,7 @@ def latest_weights(
     return {} if frame is None else regimes.replay(frame, market).latest
 
 
-def latest(log: audit.AuditLog) -> AiEvaluation | None:
+def latest(log: audit.AuditStore) -> AiEvaluation | None:
     for entry in reversed(log.entries()):
         if entry.kind == KIND:
             try:

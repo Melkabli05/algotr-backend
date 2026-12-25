@@ -234,7 +234,7 @@ def compute(
     run: BacktestRun,
     stocks: StockHistoricalDataClient,
     crypto: CryptoHistoricalDataClient,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
 ) -> BacktestRun:
     """Every variant of the request through the gates, and the best one in detail."""
     specs = variants(run.request)
@@ -311,7 +311,7 @@ class BacktestDesk:
         self,
         stocks: StockHistoricalDataClient,
         crypto: CryptoHistoricalDataClient,
-        log: audit.AuditLog,
+        log: audit.AuditStore,
         path: Path = PATH,
     ) -> None:
         self.stocks = stocks

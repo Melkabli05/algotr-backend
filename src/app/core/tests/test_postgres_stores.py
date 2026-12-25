@@ -44,3 +44,15 @@ def test_postgres_limit_store_persists_and_resets(database: sa.engine.Engine) ->
 
     reset_limits = fresh_store.reset()
     assert reset_limits == base
+
+
+def test_audit_log_factory_selects_backend(database: sa.engine.Engine) -> None:
+    from app.core.audit import AuditLog, AuditStore, audit_log
+
+    local = audit_log("local", database)
+    assert isinstance(local, AuditLog)
+
+    pg = audit_log("postgres", database)
+    assert isinstance(pg, PostgresAuditLog)
+    store: AuditStore = pg
+    assert store.verify().valid is True

@@ -25,13 +25,13 @@ ACTIONS = {
 }
 
 
-def log_of(request: Request) -> audit.AuditLog:
-    shared: audit.AuditLog | None = getattr(request.app.state, "audit", None)
+def log_of(request: Request) -> audit.AuditStore:
+    shared: audit.AuditStore | None = getattr(request.app.state, "audit", None)
     return shared or audit.AuditLog(audit.AUDIT_PATH)
 
 
 def write(
-    log: audit.AuditLog,
+    log: audit.AuditStore,
     action: str,
     request: dict[str, Any],
     outcome: str,
@@ -55,7 +55,7 @@ def write(
 
 
 def audited[T](
-    log: audit.AuditLog,
+    log: audit.AuditStore,
     action: str,
     request: dict[str, Any],
     call: Callable[[], T],

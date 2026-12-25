@@ -99,7 +99,7 @@ def get_gate(request: Request) -> gate.PreTrade:
 Icebergs = Annotated[IcebergDesk, Depends(get_icebergs)]
 Algos = Annotated[AlgoDesk, Depends(get_algos)]
 Guard = Annotated[BookGuard, Depends(get_guard)]
-Trail = Annotated[audit.AuditLog, Depends(trail.log_of)]
+Trail = Annotated[audit.AuditStore, Depends(trail.log_of)]
 Gate = Annotated[gate.PreTrade, Depends(get_gate)]
 
 

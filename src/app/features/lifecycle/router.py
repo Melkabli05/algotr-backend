@@ -22,7 +22,7 @@ def get_lifecycle(request: Request) -> Lifecycle:
 
 
 Manager = Annotated[Lifecycle, Depends(get_lifecycle)]
-Trail = Annotated[audit.AuditLog, Depends(trail.log_of)]
+Trail = Annotated[audit.AuditStore, Depends(trail.log_of)]
 
 
 class Approval(BaseModel):

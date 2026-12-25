@@ -119,7 +119,7 @@ def evaluate(panel: pd.DataFrame, members: Collection[str], lists: list[str]) ->
     )
 
 
-def latest(log: audit.AuditLog) -> Evaluation | None:
+def latest(log: audit.AuditStore) -> Evaluation | None:
     """The newest stored evaluation; one written by an incompatible older version reads as none."""
     for entry in reversed(log.entries()):
         if entry.kind == "scan-evaluation":

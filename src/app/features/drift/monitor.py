@@ -171,7 +171,7 @@ class DriftMonitor:
     def __init__(
         self,
         rules: Rules = RULES,
-        log: audit.AuditLog | None = None,
+        log: audit.AuditStore | None = None,
         path: Path = PATH,
         today: Callable[[], date] = utc_today,
     ) -> None:

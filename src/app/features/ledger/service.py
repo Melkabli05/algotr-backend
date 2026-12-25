@@ -14,7 +14,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from pydantic import BaseModel
 from requests import RequestException
 
-from app.core.audit import AuditLog
+from app.core.audit import AuditStore
 from app.features.ledger import activities, purification, reconcile, schemas
 from app.features.ledger.lots import ZERO, Book, Execution, Lot, Method, replay
 from app.features.ledger.store import PATH, Adjustment, Store
@@ -93,7 +93,7 @@ class Ledger:
     """Lots and realized P&L rebuilt from Alpaca's fills, checked against the broker's positions."""
 
     def __init__(
-        self, trading: TradingClient, path: Path = PATH, log: AuditLog | None = None
+        self, trading: TradingClient, path: Path = PATH, log: AuditStore | None = None
     ) -> None:
         self.trading = trading
         self.store = Store(path)

@@ -265,7 +265,7 @@ def judged(
     return GroupResult(name=name, task=task, verdict=verdict, note=note), series
 
 
-def known_trials(log: audit.AuditLog, hashes: Sequence[str]) -> int:
+def known_trials(log: audit.AuditStore, hashes: Sequence[str]) -> int:
     seen = set(hashes)
     for entry in log.entries():
         if entry.kind in ("finrl", "ai-evaluation"):
@@ -298,7 +298,7 @@ def agent_jobs(
 def run_finrl_lab(
     stocks: StockHistoricalDataClient,
     crypto: CryptoHistoricalDataClient,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
     config: FinrlConfig | None = None,
     workers: int | None = None,
     run: Callable[..., sidecar.JobResult] = sidecar.run_job,
@@ -361,7 +361,7 @@ def assemble(
     outcomes: list[sidecar.JobResult],
     started: float,
     workers: int,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
 ) -> tuple[FinrlResult, dict[str, dict[str, list[Any]]]]:
     errors: dict[str, str] = {}
     by_task: dict[str, list[dict[str, Any]]] = {}
@@ -452,7 +452,7 @@ def finish(
     hashes: list[str],
     started: float,
     workers: int,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
 ) -> FinrlResult:
     inventory = extras.get("inventory", {})
     ran = {group.task for group in groups} | set(extras)
@@ -488,7 +488,7 @@ def finish(
     )
 
 
-def record(log: audit.AuditLog, result: FinrlResult, data: dict[str, pd.DataFrame]) -> None:
+def record(log: audit.AuditStore, result: FinrlResult, data: dict[str, pd.DataFrame]) -> None:
     log.record(
         "finrl",
         {
@@ -499,7 +499,7 @@ def record(log: audit.AuditLog, result: FinrlResult, data: dict[str, pd.DataFram
     )
 
 
-def latest(log: audit.AuditLog) -> FinrlResult | None:
+def latest(log: audit.AuditStore) -> FinrlResult | None:
     for entry in reversed(log.entries()):
         if entry.kind == "finrl":
             try:

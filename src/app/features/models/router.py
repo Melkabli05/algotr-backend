@@ -12,7 +12,7 @@ from app.features.orders import trail
 from app.features.scanner import sentiment
 
 router = APIRouter(prefix="/models", tags=["models"])
-Trail = Annotated[audit.AuditLog, Depends(trail.log_of)]
+Trail = Annotated[audit.AuditStore, Depends(trail.log_of)]
 
 
 class Promotion(BaseModel):

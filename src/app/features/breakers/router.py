@@ -14,7 +14,7 @@ from app.features.breakers.service import flatten
 from app.features.orders import trail
 
 router = APIRouter(prefix="/breakers", tags=["breakers"])
-Trail = Annotated[audit.AuditLog, Depends(trail.log_of)]
+Trail = Annotated[audit.AuditStore, Depends(trail.log_of)]
 
 
 class BreakerEvent(BaseModel):

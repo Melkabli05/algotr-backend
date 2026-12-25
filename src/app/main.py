@@ -14,6 +14,7 @@ from app.activity import router as activity_router
 from app.bridge import node_state
 from app.bridge.fanout import EVENTS, MARKET, WATCH, PostgresFanout, announce
 from app.bridge.streams import RedisStreamFanout
+from app.core import audit
 from app.core.auth import install_bearer_auth
 from app.core.broker import (
     get_crypto_data_client,
@@ -153,12 +154,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.streams = streams
     streams.start()
     app.state.book.start()
+    audit_store = (
+        audit.audit_log("postgres", db_engine())
+        if settings.state_backend == "postgres"
+        else audit.audit_log("local")
+    )
     app.state.automation = Automation(
         get_settings(),
         get_trading_client(),
         get_stock_data_client(),
         get_crypto_data_client(),
         warm_cache=True,
+        audit_store=audit_store,
     )
     app.state.automation.link = PlatformLink()
     app.state.automation.publish()

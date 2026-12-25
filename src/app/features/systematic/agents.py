@@ -244,7 +244,7 @@ class AgentDesk:
         self,
         stocks: StockHistoricalDataClient,
         crypto: CryptoHistoricalDataClient,
-        log: audit.AuditLog | None = None,
+        log: audit.AuditStore | None = None,
         root: Path = ROOT,
         run: RunJob = sidecar.run_job,
         today: Callable[[], date] = lambda: datetime.now(UTC).date(),

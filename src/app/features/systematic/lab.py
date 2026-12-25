@@ -212,7 +212,7 @@ def evaluate_family(
     )
 
 
-def known_trials(log: audit.AuditLog, family: StrategyName, now: Collection[str]) -> int:
+def known_trials(log: audit.AuditStore, family: StrategyName, now: Collection[str]) -> int:
     """Distinct variants ever tried for this family, so repeats are not double counted.
 
     A variant is known by its label ("200-day average"), which stays the same when fields that
@@ -234,7 +234,7 @@ class Search(BaseModel):
     spreads: dict[str, float]
 
 
-def search(log: audit.AuditLog) -> Search:
+def search(log: audit.AuditStore) -> Search:
     """Every rule and every lab variant ever tried, and the spread of each family's Sharpe ratios.
 
     The catalog's rules count once each; a family's lab variants add the ones that are not the
@@ -259,7 +259,7 @@ def search(log: audit.AuditLog) -> Search:
 def run_lab(
     stocks: StockHistoricalDataClient,
     crypto: CryptoHistoricalDataClient,
-    log: audit.AuditLog,
+    log: audit.AuditStore,
     workers: int | None = None,
 ) -> LabResult:
     """Test every family of variants at once, in parallel, and write the run to the audit log."""
@@ -298,7 +298,7 @@ def run_lab(
     return result
 
 
-def latest(log: audit.AuditLog) -> LabResult | None:
+def latest(log: audit.AuditStore) -> LabResult | None:
     """The newest stored lab result; one written by an incompatible older version reads as none."""
     for entry in reversed(log.entries()):
         if entry.kind == "lab":

@@ -6,7 +6,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, Protocol
 
 import pandas as pd
 import sqlalchemy as sa
@@ -198,6 +198,30 @@ class PostgresAuditLog:
                 .where(audit_events.c.kind == kind)
             ).scalar_one()
         return int(found)
+
+
+class AuditStore(Protocol):
+    """Common interface satisfied by JSONL `AuditLog` and PostgreSQL `PostgresAuditLog`."""
+
+    def entries(self, limit: int | None = None) -> list[Entry]: ...
+
+    def record(self, kind: str, payload: dict[str, Any]) -> Entry: ...
+
+    def verify(self) -> Verification: ...
+
+    def count(self, kind: str) -> int: ...
+
+
+def audit_log(
+    state_backend: str,
+    engine: Engine | None = None,
+    *,
+    path: Path | None = None,
+) -> AuditStore:
+    """Return `PostgresAuditLog` when `state_backend == 'postgres'`, else JSONL `AuditLog`."""
+    if state_backend == "postgres" and engine is not None:
+        return PostgresAuditLog(engine)
+    return AuditLog(AUDIT_PATH if path is None else path)
 
 
 def fingerprint(frame: pd.DataFrame) -> dict[str, Any]:

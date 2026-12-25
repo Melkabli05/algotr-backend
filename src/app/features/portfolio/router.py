@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 def _audit_close(request: Request, symbol: str, command_id: str) -> None:
     """Record position close attempts in the hash-chained audit trail without blocking execution."""
     try:
-        shared: audit.AuditLog | None = getattr(request.app.state, "audit", None)
+        shared: audit.AuditStore | None = getattr(request.app.state, "audit", None)
         log = shared or audit.AuditLog(audit.AUDIT_PATH)
         log.record(
             "order",

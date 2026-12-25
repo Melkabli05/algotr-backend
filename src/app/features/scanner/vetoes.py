@@ -179,7 +179,7 @@ def study(
     )
 
 
-def latest(log: audit.AuditLog) -> VetoStudy | None:
+def latest(log: audit.AuditStore) -> VetoStudy | None:
     """The newest stored study; one written by an incompatible older version reads as none."""
     for entry in reversed(log.entries()):
         if entry.kind == KIND:

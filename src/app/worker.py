@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection
 from app import watch
 from app.core import audit
 from app.core.broker import get_crypto_data_client, get_stock_data_client
+from app.core.database import engine as db_engine
 from app.core.database import transaction
 from app.core.settings import get_settings
 from app.core.tables import compliance, strategies, strategy_versions
@@ -138,7 +139,13 @@ def model_returns() -> dict[str, tuple[pd.Series, int]]:
 def model_decisions() -> dict[str, list[Mapping[str, Any]]]:
     """Every explained decision of each agent, oldest first, from the audit log."""
     found: dict[str, list[Mapping[str, Any]]] = {}
-    for entry in audit.AuditLog(audit.AUDIT_PATH).entries():
+    backend = get_settings().state_backend
+    store = (
+        audit.audit_log("postgres", db_engine())
+        if backend == "postgres"
+        else audit.audit_log("local")
+    )
+    for entry in store.entries():
         if entry.kind != explanations.KIND:
             continue
         for name, record in entry.payload.get("agents", {}).items():

@@ -718,3 +718,24 @@ portfolios = sa.Table(
     sa.CheckConstraint("max_gross > 0 and max_gross <= 1.0", name="portfolio_max_gross"),
     schema=PLATFORM,
 )
+
+research_data = sa.Table(
+    "research_data",
+    metadata,
+    sa.Column("id", sa.BigInteger, sa.Identity(), primary_key=True),
+    sa.Column("symbol", sa.String(32), nullable=False),
+    sa.Column("dataset", sa.String(32), nullable=False),
+    sa.Column("observation_date", sa.Date, nullable=False),
+    sa.Column("available_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("source", sa.String(32), nullable=False),
+    sa.Column("source_key", sa.String(128), nullable=False),
+    sa.Column("payload", JSONB, nullable=False),
+    sa.Column(
+        "recorded_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.UniqueConstraint(
+        "symbol", "dataset", "source", "source_key", name="research_data_source_key"
+    ),
+    sa.Index("research_data_pit_idx", "dataset", "symbol", "available_at"),
+    schema=PLATFORM,
+)

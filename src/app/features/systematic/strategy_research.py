@@ -4,6 +4,7 @@ A catalogue entry is not an approval to trade. Data requirements are explicit so
 point-in-time dataset cannot silently become a price-only proxy.
 """
 
+from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel
@@ -62,15 +63,15 @@ CANDIDATES = (
             "historical Shariah-screen status",
         ],
         current_data_gaps=[
-            "no restatement-aware point-in-time fundamentals panel",
-            "historical Shariah eligibility and delisting coverage incomplete",
+            "SEC CompanyFacts PIT extractor is now available, but still needs a persisted historical panel and production backfill",  # noqa: E501
+            "historical Shariah eligibility and delisted-security coverage remain incomplete",
         ],
         evidence=[
             "Novy-Marx (2013), The Other Side of Value: https://doi.org/10.1016/j.jfineco.2013.01.003",  # noqa: E501
             "Fama & French (2015), A Five-Factor Asset Pricing Model: https://doi.org/10.1016/j.jfineco.2014.10.010",  # noqa: E501
         ],
         status="blocked_data",
-        notes="Do not approximate quality with current financial ratios or today's surviving universe. Academic long-short results do not establish a long-only edge.",  # noqa: E501
+        notes="SEC CompanyFacts point-in-time extraction and nightly backfill are implemented. The candidate remains blocked until persisted coverage reaches the minimum sample and historical Shariah eligibility/delisted securities can be joined; absent factors must stay missing, not zero.",  # noqa: E501
     ),
     ResearchCandidate(
         id="defensive-low-volatility-long-only",
@@ -109,14 +110,14 @@ CANDIDATES = (
             "historical Shariah status",
         ],
         current_data_gaps=[
-            "no point-in-time analyst consensus or surprise history",
-            "no reliable timestamped event panel for historical simulation",
+            "EODHD historical actual/estimate and report-date fields can seed the event panel, but production backfill is still required",  # noqa: E501
+            "provider does not expose a guaranteed intraday consensus snapshot; unknown release sessions must be excluded",  # noqa: E501
         ],
         evidence=[
             "Bernard & Thomas (1989), Post-Earnings-Announcement Drift: https://doi.org/10.2307/2491062"  # noqa: E501
         ],
         status="blocked_data",
-        notes="SEC filing availability alone is not a substitute for timestamped consensus surprises. Do not infer the surprise from later revised financial statements.",  # noqa: E501
+        notes="EODHD Earnings.History ingestion is implemented. The candidate remains blocked until sufficient historical event coverage is persisted. Exclude missing estimates and unknown release sessions; preserve provider provenance. This is a research proxy, not a fully timestamped consensus-vintage feed.",  # noqa: E501
     ),
     ResearchCandidate(
         id="multi-asset-time-series-momentum",
@@ -145,5 +146,60 @@ CANDIDATES = (
 )
 
 
-def catalogue() -> list[ResearchCandidate]:
-    return list(CANDIDATES)
+def catalogue(
+    coverage: Mapping[str, tuple[int, int, int]] | None = None,
+) -> list[ResearchCandidate]:
+    """Return candidates with readiness derived from persisted, usable source coverage.
+
+    Coverage tuples are (distinct symbols, rows, minimum rows per symbol). These thresholds
+    permit research experiments only; they never confer trading eligibility.
+    """
+    found = {item.id: item for item in CANDIDATES}
+    if coverage is not None:
+        quality = coverage.get("quality_snapshot", (0, 0, 0))
+        if quality[0] >= 100 and quality[2] >= 3:
+            item = found["quality-profitability-long-only"]
+            found[item.id] = item.model_copy(
+                update={
+                    "status": "research_ready",
+                    "current_data_gaps": [
+                        "historical Shariah eligibility and delisted-security coverage remain incomplete"  # noqa: E501
+                    ],
+                }
+            )
+        else:
+            item = found["quality-profitability-long-only"]
+            found[item.id] = item.model_copy(
+                update={
+                    "status": "blocked_data",
+                    "current_data_gaps": [
+                        f"SEC PIT panel coverage is {quality[0]} symbols / {quality[1]} filing snapshots; need at least 100 symbols and 3 snapshots per symbol",  # noqa: E501
+                        "historical Shariah eligibility and delisted-security coverage remain incomplete",  # noqa: E501
+                    ],
+                }
+            )
+        earnings = coverage.get("earnings_surprise", (0, 0, 0))
+        if earnings[0] >= 100 and earnings[2] >= 8:
+            item = found["post-earnings-announcement-drift"]
+            found[item.id] = item.model_copy(
+                update={
+                    "status": "research_ready",
+                    "current_data_gaps": [
+                        "provider does not expose a guaranteed intraday consensus-vintage snapshot; treat as a documented proxy",  # noqa: E501
+                        "historical Shariah status and delisted-security coverage remain incomplete",  # noqa: E501
+                    ],
+                }
+            )
+        else:
+            item = found["post-earnings-announcement-drift"]
+            found[item.id] = item.model_copy(
+                update={
+                    "status": "blocked_data",
+                    "current_data_gaps": [
+                        f"EODHD event panel coverage is {earnings[0]} symbols / {earnings[1]} events; need at least 100 symbols and 8 events per symbol",  # noqa: E501
+                        "provider does not expose a guaranteed intraday consensus-vintage snapshot",
+                        "historical Shariah status and delisted-security coverage remain incomplete",  # noqa: E501
+                    ],
+                }
+            )
+    return [found[item.id] for item in CANDIDATES]

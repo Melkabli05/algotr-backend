@@ -54,6 +54,7 @@ def test_from_edgar_companyfacts_respects_as_of_cutoff() -> None:
                     "units": {
                         "USD": [
                             {"end": "2025-12-31", "filed": "2026-02-01", "val": 100.0},
+                            {"end": "2025-12-31", "filed": "2026-07-01", "val": 700.0},
                             {"end": "2026-09-30", "filed": "2026-10-30", "val": 900.0},
                         ]
                     }

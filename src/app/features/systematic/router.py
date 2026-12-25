@@ -2,12 +2,15 @@ from datetime import date
 from typing import Annotated, Literal
 
 import pandas as pd
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.core import audit, sidecar
 from app.core.breakers import GLOBAL
 from app.core.broker import CryptoData, StockData
+from app.core.database import transaction
+from app.core.tables import research_data
 from app.features.breakers import router as switches
 from app.features.scanner.store import BarStore
 from app.features.systematic import (
@@ -77,8 +80,27 @@ Agents = Annotated[agents.AgentDesk, Depends(get_agents)]
 
 @router.get("/research-catalog")
 def read_research_catalog() -> list[strategy_research.ResearchCandidate]:
-    """Evidence-backed strategy hypotheses, their data gaps and current research status."""
-    return strategy_research.catalogue()
+    """Evidence-backed research candidates with readiness derived from persisted coverage."""
+    with transaction() as connection:
+        rows = connection.execute(
+            sa.select(
+                research_data.c.dataset,
+                sa.func.count().label("rows"),
+                sa.func.count(sa.distinct(research_data.c.symbol)).label("symbols"),
+            ).group_by(research_data.c.dataset)
+        ).all()
+        coverage: dict[str, tuple[int, int, int]] = {}
+        for row in rows:
+            per_symbol_counts = (
+                sa.select(sa.func.count().label("n"))
+                .select_from(research_data)
+                .where(research_data.c.dataset == row.dataset)
+                .group_by(research_data.c.symbol)
+                .subquery()
+            )
+            per_symbol = connection.execute(sa.select(sa.func.min(per_symbol_counts.c.n))).scalar()
+            coverage[row.dataset] = (int(row.symbols), int(row.rows), int(per_symbol or 0))
+    return strategy_research.catalogue(coverage)
 
 
 @router.get("/overview")

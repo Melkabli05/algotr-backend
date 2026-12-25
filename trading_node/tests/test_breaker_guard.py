@@ -34,3 +34,15 @@ def test_node_breaker_guard_trips_system_and_portfolio_breakers(
     assert "trailing drawdown" in tripped_dd[0]
     with database.connect() as connection:
         assert breakers.portfolio_cut(connection) is True
+
+
+def test_factory_limit_store_respects_state_backend(database: sa.engine.Engine) -> None:
+    from app.core.limits import LimitStore, PostgresLimitStore
+    from app.core.settings import Settings
+    from trading_node import factory
+
+    local = Settings(alpaca_api_key="PK123", alpaca_api_secret="secret", state_backend="local")
+    assert isinstance(factory.limit_store(local, database), LimitStore)
+
+    pg = Settings(alpaca_api_key="PK123", alpaca_api_secret="secret", state_backend="postgres")
+    assert isinstance(factory.limit_store(pg, database), PostgresLimitStore)

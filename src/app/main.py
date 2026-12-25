@@ -23,10 +23,11 @@ from app.core.broker import (
     verify_trading_account,
 )
 from app.core.cors import allow_origins
+from app.core.database import engine as db_engine
 from app.core.database import transaction
 from app.core.errors import install_error_handlers
 from app.core.feature_store import FeatureStore
-from app.core.limits import LimitStore
+from app.core.limits import LimitStore, PostgresLimitStore
 from app.core.models import ensure as ensure_models
 from app.core.settings import get_settings
 from app.features.admin.router import router as admin_router
@@ -72,7 +73,7 @@ from app.features.scanner.filings import Edgar, FilingStore
 from app.features.scanner.news import NewsFeed, NewsStore
 from app.features.scanner.router import router as scanner_router
 from app.features.scanner.sentiment import MODEL_DIR as FINBERT_DIR
-from app.features.scanner.sentiment import Scorer
+from app.features.scanner.sentiment import Scorer, assert_model_license
 from app.features.scanner.service import ROOT, Scanner
 from app.features.strategies.router import router as strategies_router
 from app.features.systematic.agent_lab import KRONOS_DIR
@@ -118,11 +119,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     if settings.environment == "production" or settings.alpaca_trading_mode == "live":
         await asyncio.to_thread(verify_trading_account, get_trading_client(), settings)
+    assert_model_license(
+        settings.sentiment_model_repo,
+        environment=settings.environment,
+        allow_noncommercial=settings.allow_noncommercial_models,
+    )
     await asyncio.to_thread(open_registry)
     app.state.hub = Hub()
     app.state.stream_health = StreamHealth()
     app.state.stream_health.install()
-    app.state.limits = LimitStore(get_settings())
+    app.state.limits = (
+        PostgresLimitStore(settings, db_engine())
+        if settings.state_backend == "postgres"
+        else LimitStore(settings)
+    )
     app.state.sectors = SectorMap()
     await asyncio.to_thread(app.state.sectors.refresh)
     coins = [symbol for symbol in get_settings().stream_symbols if "/" in symbol]

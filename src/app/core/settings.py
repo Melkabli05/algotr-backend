@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     allow_ws_query_token: bool = False
     legacy_order_desks: bool = False
     event_transport: Literal["postgres", "redis_streams"] = "postgres"
+    state_backend: Literal["local", "postgres"] = "local"
     sentiment_model_repo: str = "ProsusAI/finbert"
     allow_noncommercial_models: bool = False
     sec_contact: str | None = None

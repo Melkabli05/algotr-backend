@@ -15,6 +15,7 @@ from app.core.agents import ENSEMBLE
 from app.core.tables import arbiter_runs, autopilot, strategy_targets
 from app.features.models import health
 from trading_node import metrics
+from trading_node.actors.breaker_guard import NodeBreakerGuard
 from trading_node.alpaca_adapter.constants import ALPACA_VENUE
 from trading_node.alpaca_adapter.parsing import USD, instrument_id_of, symbol_of
 from trading_node.arbiter import (
@@ -117,12 +118,15 @@ class PortfolioArbiter(DataActor):
         engine: Engine,
         limits: Callable[[], Limits],
         sector_of: Callable[[str], str],
+        *,
+        breaker_guard: NodeBreakerGuard | None = None,
     ) -> None:
         super().__init__(DataActorConfig(actor_id=ActorId("PortfolioArbiter-001")))
         self.writer = writer
         self.engine = engine
         self.limits = limits
         self.sector_of = sector_of
+        self.breaker_guard = breaker_guard
         self.targets: dict[str, StrategyTarget] = {}
         self.shadow: ShadowExecutionClient | None = None
         self.last: Arbitration | None = None
@@ -219,11 +223,20 @@ class PortfolioArbiter(DataActor):
         if settings is None or settings.mode == "off":
             return None
         everyone = targets
-        targets = [] if stopped else [t for t in targets if t.strategy not in paused]
-        targets, drift_notes = screen(targets, blocked, factors)
         managed = set(settings.managed or [])
         equity, held, prices = self.account(everyone, managed)
+        guard_notes: list[str] = []
+        if self.breaker_guard is not None:
+            tripped = self.breaker_guard.evaluate(equity, now)
+            if tripped:
+                guard_notes.extend(tripped)
+                with self.engine.connect() as connection:
+                    stopped = breakers.stopped(connection)
+                    cut = BREAKER_CUT if breakers.portfolio_cut(connection) else 1.0
+        targets = [] if stopped else [t for t in everyone if t.strategy not in paused]
+        targets, drift_notes = screen(targets, blocked, factors)
         result = arbitrate(targets, self.limits(), self.sector_of, equity, held, prices, cut)
+        result.notes.extend(guard_notes)
         if stopped:
             result.notes.append(f"{stopped}; nothing is held")
         for name in sorted(paused):

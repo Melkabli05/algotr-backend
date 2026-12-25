@@ -88,14 +88,39 @@ def constrain(
     limits: Limits,
     sector_of: Callable[[str], str],
     returns: pd.DataFrame | None = None,
+    *,
+    etf_holdings: Mapping[str, Mapping[str, float]] | None = None,
+    max_single_name: float | None = None,
 ) -> tuple[dict[str, float], list[str]]:
     """Apply the portfolio's limits no strategy can override: sector, correlation, gross, net.
 
     Funds, coins and unclassified symbols carry no sector cap, as in the pre-trade checks, and a
-    correlated group made only of them is not capped either.
+    correlated group made only of them is not capped either. When `etf_holdings` and
+    `max_single_name` are both supplied, direct positions overlapping with ETF constituents are
+    trimmed first so effective single-name exposure stays within `max_single_name`.
     """
     found = dict(weights)
     notes: list[str] = []
+    if etf_holdings and max_single_name is not None:
+        effective: dict[str, float] = {}
+        for symbol, weight in found.items():
+            members = etf_holdings.get(symbol)
+            if members:
+                for member, share in members.items():
+                    effective[member] = effective.get(member, 0.0) + weight * share
+            else:
+                effective[symbol] = effective.get(symbol, 0.0) + weight
+        for member, total in sorted(effective.items()):
+            excess = total - max_single_name
+            if excess > 0.0 and member in found and member not in etf_holdings:
+                cut = min(found[member], excess)
+                if cut > 0.0:
+                    found[member] -= cut
+                    notes.append(
+                        f"{member} look-through exposure {total:.1%} exceeded "
+                        f"{max_single_name:.0%}; direct weight cut by {cut:.1%}"
+                    )
+        found = {name: weight for name, weight in found.items() if weight > 0.0}
     sectors: dict[str, list[str]] = {}
     for symbol in found:
         sectors.setdefault(sector_of(symbol), []).append(symbol)

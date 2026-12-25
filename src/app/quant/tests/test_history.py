@@ -85,6 +85,19 @@ def test_symbols_are_aligned_on_their_shared_days(clients: Any) -> None:
     assert list(closes["B"]) == [21, 22, 23]
 
 
+def test_allow_ragged_preserves_older_history_for_established_symbols(clients: Any) -> None:
+    stocks, crypto = clients
+    start = datetime.now(UTC) - timedelta(days=5)
+    stocks.get_stock_bars.side_effect = [
+        {"SPUS": [bar(start + timedelta(days=i), 10 + i, hour=4) for i in range(4)]},
+        {"UMMA": [bar(start + timedelta(days=i), 20 + i, hour=4) for i in range(2, 4)]},
+    ]
+    closes = history.daily_closes(stocks, crypto, ["SPUS", "UMMA"], 1, allow_ragged=True)
+    assert list(closes["SPUS"]) == [10, 11, 12, 13]
+    assert closes["UMMA"].isna().sum() == 2
+    assert list(closes["UMMA"].dropna()) == [22, 23]
+
+
 def test_a_symbol_without_bars_is_explained(clients: Any) -> None:
     stocks, crypto = clients
     stocks.get_stock_bars.return_value = {}

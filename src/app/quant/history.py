@@ -58,8 +58,14 @@ def daily_prices(
     crypto: CryptoHistoricalDataClient,
     symbols: list[str],
     years: float,
+    *,
+    allow_ragged: bool = False,
 ) -> Prices:
-    """Adjusted daily closes and opens, completed days only, on the dates every symbol traded."""
+    """Adjusted daily closes and opens, completed days only.
+
+    When `allow_ragged=False` (default), keeps only dates on which every symbol traded. When
+    `allow_ragged=True`, preserves union dates so newer listings do not truncate older history.
+    """
     now = datetime.now(UTC)
     start = now - timedelta(days=round(365 * years))
     closes, opens = {}, {}
@@ -70,7 +76,8 @@ def daily_prices(
         index = pd.to_datetime([row["t"] for row in rows], utc=True).tz_convert(None).normalize()
         closes[symbol] = pd.Series([row["c"] for row in rows], index=index)
         opens[symbol] = pd.Series([row["o"] for row in rows], index=index)
-    close = pd.DataFrame(closes).dropna()
+    frame = pd.DataFrame(closes).sort_index()
+    close = frame.dropna(how="all") if allow_ragged else frame.dropna()
     finished = [
         cutoff
         for symbol in symbols
@@ -89,9 +96,11 @@ def daily_closes(
     crypto: CryptoHistoricalDataClient,
     symbols: list[str],
     years: float,
+    *,
+    allow_ragged: bool = False,
 ) -> pd.DataFrame:
     """Adjusted daily closes, one column per symbol, completed days only."""
-    return daily_prices(stocks, crypto, symbols, years).closes
+    return daily_prices(stocks, crypto, symbols, years, allow_ragged=allow_ragged).closes
 
 
 @cached(PRICES, key=lambda stocks, crypto, symbols: tuple(symbols), condition=Condition())

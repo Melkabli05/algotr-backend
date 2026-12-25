@@ -561,3 +561,46 @@ risk_limits = sa.Table(
     sa.CheckConstraint("id = 1", name="one_risk_limits"),
     schema=PLATFORM,
 )
+
+sec_filings = sa.Table(
+    "sec_filings",
+    metadata,
+    sa.Column("accession", sa.String(64), primary_key=True),
+    sa.Column("symbol", sa.String(32), nullable=False),
+    sa.Column("form", sa.String(16), nullable=False),
+    sa.Column("items", JSONB, nullable=False),
+    sa.Column("filed", sa.Date, nullable=False),
+    sa.Index("sec_filings_symbol_filed_idx", "symbol", "filed"),
+    schema=PLATFORM,
+)
+
+news_articles = sa.Table(
+    "news_articles",
+    metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True),
+    sa.Column("created", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("source", sa.String(64), nullable=False),
+    sa.Column("headline", sa.Text, nullable=False),
+    sa.Column("summary", sa.Text),
+    sa.Column("url", sa.Text),
+    sa.Column("tags", sa.Integer, nullable=False),
+    sa.Column("kind", sa.String(32), nullable=False),
+    sa.Column("direction", sa.String(16), nullable=False),
+    sa.Column("severity", sa.String(16), nullable=False),
+    sa.Column("label", sa.String(128), nullable=False),
+    schema=PLATFORM,
+)
+
+news_article_symbols = sa.Table(
+    "news_article_symbols",
+    metadata,
+    sa.Column(
+        "article_id",
+        sa.BigInteger,
+        sa.ForeignKey(f"{PLATFORM}.news_articles.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("symbol", sa.String(32), primary_key=True),
+    sa.Index("news_article_symbols_symbol_idx", "symbol", "article_id"),
+    schema=PLATFORM,
+)

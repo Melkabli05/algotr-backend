@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -10,12 +11,55 @@ import numpy as np
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel
-from river import drift
 from scipy.stats import ks_2samp, wasserstein_distance
 
 from app.core import audit
 from app.core.drift import ReturnSource, ReturnStream
 from app.features.drift.schemas import Action, DriftEvent, DriftStatus, Kind, StreamStatus
+
+
+class _AdaptiveWindowDetector:
+    """Pure-Python Bernstein-bound adaptive window change detector (Bifet & Gavalda, 2007 core)."""
+
+    def __init__(
+        self,
+        delta: float = 0.002,
+        max_window: int = 500,
+        min_subwindow: int = 20,
+    ) -> None:
+        self.delta = delta
+        self.max_window = max_window
+        self.min_subwindow = min_subwindow
+        self._window: list[float] = []
+        self.drift_detected: bool = False
+
+    def update(self, value: float) -> None:
+        self._window.append(value)
+        if len(self._window) > self.max_window:
+            del self._window[: len(self._window) - self.max_window]
+        self.drift_detected = False
+        n = len(self._window)
+        if n < 2 * self.min_subwindow:
+            return
+        arr = np.asarray(self._window, dtype=float)
+        var_total = float(np.var(arr, ddof=0))
+        if var_total <= 0.0:
+            return
+        log_term = 2.0 * math.log(4.0 / max(self.delta, 1e-12))
+        candidates = sorted(
+            {k for k in (20, 30, 60, n // 2) if self.min_subwindow <= k <= n - self.min_subwindow}
+        )
+        for right_len in candidates:
+            split = n - right_len
+            left_mean = float(np.mean(arr[:split]))
+            right_mean = float(np.mean(arr[split:]))
+            inv_harmonic = (1.0 / split) + (1.0 / right_len)
+            eps = math.sqrt(var_total * inv_harmonic * log_term)
+            if abs(left_mean - right_mean) > eps:
+                self._window = self._window[split:]
+                self.drift_detected = True
+                return
+
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +141,7 @@ def scan(stream: ReturnStream, rules: Rules) -> StreamStatus:
     moves, baseline = standard.to_numpy(), standard.iloc[: rules.baseline_days].to_numpy()
     found: list[DriftEvent] = []
     for kind, shape in SHAPES.items():
-        watcher = drift.ADWIN(delta=rules.delta, clock=1)
+        watcher = _AdaptiveWindowDetector(delta=rules.delta)
         armed = -1
         for index, value in enumerate(moves):
             watcher.update(float(shape(value)))

@@ -76,7 +76,6 @@ from app.features.scanner.sentiment import MODEL_DIR as FINBERT_DIR
 from app.features.scanner.sentiment import Scorer, assert_model_license
 from app.features.scanner.service import ROOT, Scanner
 from app.features.strategies.router import router as strategies_router
-from app.features.systematic.agent_lab import KRONOS_DIR
 from app.features.systematic.agents import AgentDesk
 from app.features.systematic.automation import Automation
 from app.features.systematic.catalog import STRATEGIES, open_registry
@@ -336,7 +335,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.data_quality.start()
     fetching = (
-        asyncio.create_task(ensure_models({"finbert": FINBERT_DIR, "kronos": KRONOS_DIR}))
+        asyncio.create_task(ensure_models({"finbert": FINBERT_DIR}))
         if settings_now.auto_fetch_models
         else None
     )

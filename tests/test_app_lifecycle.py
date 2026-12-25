@@ -309,7 +309,7 @@ def test_the_explanations_of_an_agent_are_served_from_the_audit_log(lifecycle: A
 def test_the_missing_models_are_fetched_when_the_app_starts(lifecycle: Any) -> None:
     with TestClient(main.app):
         pass
-    assert fetched == [["finbert", "kronos"]]
+    assert fetched == [["finbert"]]
 
 
 def test_no_model_is_fetched_when_the_setting_is_off(

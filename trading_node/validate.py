@@ -107,9 +107,8 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
     engine.add_venue(
         venue=ALPACA_VENUE,
         oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
+        account_type=AccountType.CASH,
         starting_balances=[Money(CASH, USD)],
-        default_leverage=Decimal(1),
         fee_model=MakerTakerFeeModel(maker_rate=fee, taker_rate=fee),
     )
     bar_types: list[BarType] = []
@@ -120,7 +119,7 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
         engine.add_data(bars_of(instrument, rows.sort_values("date")))
         bar_types.append(daily_bar_type(instrument.id))
         steps[instrument.id] = COIN_SIZE if "/" in str(symbol) else Decimal(1)
-    strategy = TrendRule(bar_types, window, steps)
+    strategy = TrendRule(bar_types, window, steps, fee_rate=fee)
     engine.add_strategy(strategy)
     engine.run()
     fills = engine.generate_order_fills_report()
@@ -133,6 +132,8 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
         "orders": strategy.orders,
         "fills": 0 if fills.empty else len(fills),
         "commissions": commissions,
+        "execution_assumptions": "legacy open/close only; assumed range and volume",
+        "trading_eligible": False,
     }
     engine.dispose()
     return result
@@ -141,14 +142,14 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
 def parity_summary(
     nautilus_equity: list[list[Any]],
     vectorized_returns: pd.Series,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     """Compare NautilusTrader event-driven equity curve returns with vectorized research returns."""
     if len(nautilus_equity) < 2:
         return {
             "days": 0.0,
-            "max_daily_return_diff": 0.0,
-            "mean_abs_daily_diff": 0.0,
-            "cumulative_return_gap": 0.0,
+            "max_daily_return_diff": None,
+            "mean_abs_daily_diff": None,
+            "cumulative_return_gap": None,
         }
     dates = pd.to_datetime([row[0] for row in nautilus_equity])
     values = pd.Series([float(row[1]) for row in nautilus_equity], index=dates, dtype=float)
@@ -164,9 +165,9 @@ def parity_summary(
     if len(aligned) < 2:
         return {
             "days": float(len(aligned)),
-            "max_daily_return_diff": 0.0,
-            "mean_abs_daily_diff": 0.0,
-            "cumulative_return_gap": 0.0,
+            "max_daily_return_diff": None,
+            "mean_abs_daily_diff": None,
+            "cumulative_return_gap": None,
         }
     diff = (aligned["nautilus"] - aligned["vectorized"]).abs()
     cum_nautilus = float((1.0 + aligned["nautilus"]).prod() - 1.0)

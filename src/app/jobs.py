@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import logging
 from collections.abc import Sequence
@@ -23,7 +24,7 @@ from app.features.scanner.news import NewsFeed, NewsRepository, NewsStore
 from app.features.scanner.pg_stores import PostgresNewsRepository, PostgresSentimentStore
 from app.features.scanner.sentiment import Scorer, assert_pinned_finbert_license
 from app.features.scanner.service import ROOT, Scanner
-from app.features.systematic import agent_lab, challengers, research
+from app.features.systematic import agent_lab, challengers, research, research_panel
 from app.features.systematic.catalog import STRATEGIES
 from app.quant import history
 
@@ -112,6 +113,17 @@ def evaluate_challenger(args: argparse.Namespace) -> Path:
     )
     backend = get_settings().state_backend
     log_store = audit.audit_log(backend, db_engine() if backend == "postgres" else None)
+    manifest_path = args.input.with_suffix(".json")
+    if manifest_path.is_file() and config.task() == "challenger_panel":
+        manifest = json.loads(manifest_path.read_text())
+        if (
+            manifest.get("schema_version") != 1
+            or manifest.get("trading_eligible") is not False
+            or manifest.get("panel_sha256") != hashlib.sha256(args.input.read_bytes()).hexdigest()
+            or manifest.get("horizon_sessions") != config.horizon
+            or manifest.get("provenance") != config.provenance
+        ):
+            raise ValueError("Research panel manifest mismatch")
     outcome = challengers.evaluate(config, pd.read_csv(args.input), log_store)
     if outcome.status != "ok":
         raise RuntimeError(outcome.error or "AI challenger evaluation failed")
@@ -120,6 +132,28 @@ def evaluate_challenger(args: argparse.Namespace) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = results / f"ai-{config.model}-{stamp}.json"
     path.write_text(outcome.model_dump_json(indent=2))
+    return path
+
+
+def materialize_panel(args: argparse.Namespace) -> Path:
+    panel = research_panel.build_panel(
+        pd.read_csv(args.bars, dtype={"security_id": str}),
+        pd.read_csv(args.membership, dtype={"security_id": str}),
+        benchmark=args.benchmark,
+        horizon=args.horizon,
+        provenance=args.provenance,
+        fundamentals=(
+            pd.read_csv(args.fundamentals, dtype={"security_id": str})
+            if args.fundamentals
+            else None
+        ),
+    )
+    results: Path = args.results
+    results.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    path = results / f"panel-{stamp}.csv"
+    panel.frame.to_csv(path, index=False)
+    path.with_suffix(".json").write_text(json.dumps(panel.manifest, indent=2))
     return path
 
 
@@ -176,6 +210,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     challenger.add_argument("--cost-bps", type=float, default=5)
     challenger.add_argument("--timesteps", type=int, default=30000)
     challenger.add_argument("--training-data-license")
+    panel = commands.add_parser("ai-panel", help="Build a point-in-time research panel")
+    panel.add_argument("--bars", type=Path, required=True)
+    panel.add_argument("--membership", type=Path, required=True)
+    panel.add_argument("--fundamentals", type=Path)
+    panel.add_argument("--benchmark", required=True)
+    panel.add_argument("--horizon", type=int, choices=(1, 5, 21), default=5)
+    panel.add_argument("--provenance", required=True)
+    panel.add_argument("--results", type=Path, default=RESULTS)
     news = commands.add_parser("news-backfill", help="Fetch and score past headlines")
     news.add_argument("--since", type=date.fromisoformat, default=date(2020, 5, 1))
     commands.add_parser(
@@ -191,6 +233,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         logger.info(json.dumps({"eligible": evaluate()}))
     elif args.command == "ai-challenger":
         logger.info(json.dumps({"result": str(evaluate_challenger(args))}))
+    elif args.command == "ai-panel":
+        logger.info(json.dumps({"result": str(materialize_panel(args))}))
     elif args.command == "sentiment-uncertainty":
         logger.info(json.dumps(sentiment_uncertainty()))
     else:

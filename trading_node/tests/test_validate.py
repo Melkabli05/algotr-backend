@@ -23,7 +23,7 @@ def test_nothing_trades_until_the_average_exists_then_the_rule_holds_and_pays_fe
     equity = [value for _, value in found["equity"]]
     assert len(equity) == 400
     assert all(value == validate.CASH for value in equity[:199])
-    assert found["orders"] == found["fills"] > 0
+    assert found["orders"] >= found["fills"] > 0
     assert found["commissions"] > 0
 
 
@@ -50,7 +50,9 @@ def test_parity_summary_measures_exact_match_and_divergence() -> None:
     )
     exact = validate.parity_summary(equity, vec_exact)
     assert exact["days"] == 2.0
+    assert exact["max_daily_return_diff"] is not None
     assert exact["max_daily_return_diff"] < 1e-12
+    assert exact["cumulative_return_gap"] is not None
     assert exact["cumulative_return_gap"] < 1e-12
 
     vec_diff = pd.Series(
@@ -58,4 +60,14 @@ def test_parity_summary_measures_exact_match_and_divergence() -> None:
         index=pd.to_datetime(["2025-01-02", "2025-01-03"]),
     )
     divergent = validate.parity_summary(equity, vec_diff)
+    assert divergent["max_daily_return_diff"] is not None
     assert divergent["max_daily_return_diff"] > 0.009
+
+
+def test_parity_insufficient_overlap_is_unknown_not_zero() -> None:
+    result = validate.parity_summary(
+        [["2025-01-01", 100.0], ["2025-01-02", 101.0]],
+        pd.Series([0.01], index=pd.to_datetime(["2025-02-01"])),
+    )
+    assert result["days"] == 0
+    assert result["max_daily_return_diff"] is None

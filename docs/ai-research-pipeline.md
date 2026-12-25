@@ -1,0 +1,76 @@
+# Point-in-time AI research pipeline
+
+Research only: no broker client, live orders, promotion, or risk-gate bypass is introduced.
+
+## Build and evaluate a panel
+
+Provide licensed vendor exports with the following contracts:
+
+- Bars: `security_id,open_at,close_at,available_at,open,close,volume`. Use immutable
+  security identifiers, USD comparable total-return prices (including point-in-time
+  corporate-action adjustments), and actual volume. The benchmark's sessions define the
+  calendar; all securities must use that calendar. Supply enough history for warmup and
+  forward outcomes. Do not provide today's retrospectively adjusted history as if it were
+  an as-known vintage.
+- Membership: `security_id,decision_at,available_at,eligible`. Complete historical snapshots,
+  with an explicit true/false Shariah eligibility decision at each requested decision.
+  The builder cannot independently verify the source's historical coverage or certification.
+- Optional fundamentals: `security_id,available_at,feature_fund_*`. Supply each vintage's
+  snapshot, including revisions at their actual availability, not latest restatements.
+  The default TTL is 450 calendar days. Existing SEC ingestion can supply historical
+  fact snapshots after stable identifier mapping; automatic export is not yet implemented.
+
+Use explicit timezone offsets throughout. The decision must be after benchmark close
+availability and before the following session open. A label is the security's next-session
+open to the open horizon sessions later, less benchmark return over the same window.
+Label availability is conservatively the latest availability of those four bars. Unresolved
+outcomes (including unavailable delisting returns) fail the entire build; no imputed outcome.
+Current close must exist as known at the decision; missing earlier observations leave
+rolling features missing. No synthetic financial inputs are generated.
+
+```sh
+python -m app.jobs ai-panel --bars bars.csv --membership membership.csv \
+  --fundamentals fundamental-vintages.csv --benchmark BENCHMARK_ID \
+  --horizon 5 --provenance 'licensed vendor dataset release and eligibility methodology' \
+  --results research-results
+python -m app.jobs ai-challenger elastic-net --input research-results/panel-TIMESTAMP.csv \
+  --since YYYY-MM-DD --horizon 5 \
+  --provenance 'licensed vendor dataset release and eligibility methodology'
+```
+
+The panel CSV and adjacent JSON manifest include canonical input hashes, output hash,
+schema version, horizon, provenance and row count. When supplied, the manifest is
+checked against the exact CSV bytes and challenger configuration. Panel challengers
+now report matched momentum rank-IC comparison where the 21-session return is available.
+These are prediction metrics, not tradable portfolio returns.
+
+## Constrained research allocation
+
+`app.quant.research_allocation.optimize` accepts period-matched expected returns, aligned
+historical returns, prior weights, eligibility and per-name caps. It reuses diagonal
+covariance shrinkage from the existing quant engine, checks linear feasibility before
+SLSQP, reserves estimated cost in cash, and separately verifies turnover and cash.
+Infeasible forced exits are errors, not relaxed constraints. No live integration.
+The fixed shrinkage intensity is not the Ledoit–Wolf optimal estimator.
+
+## NautilusTrader diagnostic
+
+The legacy open/close replay now uses a cash account rather than a unit-leverage margin
+account. Buy quantity is bounded by available cash including fees, with a price-capped IOC
+order; sells cannot exceed holdings. This changes the simulation's timing and fill
+assumptions, so it is not a next-open execution parity claim. The legacy replay still
+assumes a bar range and volume, explicitly labeled in the result. Missing overlap in the
+parity statistic returns null rather than a misleading perfect zero. Real OHLCV/quotes,
+venue timestamps, settlement and observed fees/fills are needed for execution calibration.
+
+## Research references
+
+- Feast, [point-in-time joins](https://docs.feast.dev/v0.39-branch/getting-started/concepts/point-in-time-joins):
+  historical retrieval must respect the decision timestamp and relative TTL.
+- Ledoit and Wolf, [Honey, I Shrunk the Sample Covariance Matrix](https://ledoit.net/honey.pdf),
+  Journal of Portfolio Management (2004): covariance estimation error motivates shrinkage.
+- NautilusTrader, [fill models](https://nautilustrader.io/docs/latest/concepts/backtesting/fill-models/):
+  historical replay requires explicit simulated liquidity and fill assumptions.
+
+No real historic dataset, delisting outcome feed, historical eligibility archive or
+broker execution sample is bundled; fixture tests establish software behavior only.

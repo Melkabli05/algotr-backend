@@ -100,6 +100,26 @@ class Research(unittest.TestCase):
                 if model == "lambdamart":
                     self.assertIsNone(result["metrics"]["mae"])
 
+    def test_momentum_comparison_matches_observable_rows(self):
+        if importlib.util.find_spec("sklearn") is None:
+            self.skipTest("Install optional sklearn research package")
+        frame = panel_data()
+        frame["feature_return_21"] = frame["feature_momentum"]
+        frame.loc[frame["symbol"] == "A", "feature_return_21"] = np.nan
+        job = self.job(
+            frame,
+            model="elastic-net",
+            since="2025-03-01",
+            seed=1,
+            lookback_days=1095,
+            embargo_days=5,
+        )
+        result = challengers.panel(job)
+        matched = result["metrics"]["matched_momentum_comparison"]
+        self.assertEqual(matched["model"]["rows"], matched["momentum"]["rows"])
+        self.assertLess(matched["model"]["rows"], result["metrics"]["rows"])
+        self.assertFalse(result["trading_eligible"])
+
     def test_quantile_regression_reports_interval_and_crossing_metrics(self):
         if importlib.util.find_spec("lightgbm") is None:
             self.skipTest("Install optional lightgbm research package")

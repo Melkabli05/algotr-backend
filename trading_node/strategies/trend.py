@@ -11,9 +11,9 @@ from trading_node.alpaca_adapter.parsing import USD
 class TrendRule(Strategy):
     """The 200-day trend rule as events: each close, hold every asset above its average.
 
-    The rule decides on a day's closes once every asset's bar has arrived, and sends market
-    orders that the venue fills at the next bar's open, the way the autopilot's orders wait for
-    the next session. The capital is split equally; each asset buys whole units within its share,
+    The rule decides after every asset bar arrives. Buys have a cash-budgeted price cap;
+    this bar-based diagnostic is not an exact next-open execution replay.
+    The capital is split equally; each asset buys units within its share,
     and a change smaller than `band` of that share is left alone, as the autopilot's is.
     """
 
@@ -26,12 +26,14 @@ class TrendRule(Strategy):
         window: int,
         steps: dict[InstrumentId, Decimal],
         band: float = 0.05,
+        fee_rate: Decimal = Decimal("0.0005"),
     ) -> None:
         super().__init__(StrategyConfig(order_id_tag="003"))
         self.bar_types = bar_types
         self.window = window
         self.steps = steps
         self.band = band
+        self.fee_rate = fee_rate
         self.closes: dict[InstrumentId, deque[float]] = {
             bar_type.instrument_id: deque(maxlen=window) for bar_type in bar_types
         }
@@ -63,6 +65,9 @@ class TrendRule(Strategy):
             return
         capital = self.value()
         share = capital / len(self.closes)
+        account = self.portfolio.account(self.bar_types[0].instrument_id.venue)
+        free = account.balance_free(USD) if account is not None else None
+        budget = Decimal(str(float(free))) if free is not None else Decimal(0)
         for instrument_id, closes in self.closes.items():
             above = closes[-1] > sum(closes) / len(closes)
             wanted = Decimal(str(share / closes[-1])) if above else Decimal(0)
@@ -75,12 +80,31 @@ class TrendRule(Strategy):
                 continue
             instrument = self.cache.instrument(instrument_id)
             assert instrument is not None
-            self.submit_order(
-                self.order_factory.market(
+            if change > 0:
+                price = instrument.make_price(closes[-1])
+                # Reserve worst-case limit notional and fee; never reuse same-cycle sells.
+                unit_cost = Decimal(str(float(price))) * (Decimal(1) + self.fee_rate)
+                affordable = (budget / unit_cost / step).to_integral_value(ROUND_DOWN) * step
+                change = min(change, affordable)
+                if change < step:
+                    continue
+                budget -= change * unit_cost
+                order = self.order_factory.limit(
                     instrument_id,
-                    OrderSide.BUY if change > 0 else OrderSide.SELL,
-                    instrument.make_qty(float(abs(change))),
-                    time_in_force=TimeInForce.GTC,
+                    OrderSide.BUY,
+                    instrument.make_qty(float(change)),
+                    price,
+                    time_in_force=TimeInForce.IOC,
                 )
-            )
+            else:
+                quantity = min(-change, max(held, Decimal(0)))
+                if quantity < step:
+                    continue
+                order = self.order_factory.market(
+                    instrument_id,
+                    OrderSide.SELL,
+                    instrument.make_qty(float(quantity)),
+                    time_in_force=TimeInForce.IOC,
+                )
+            self.submit_order(order)
             self.orders += 1

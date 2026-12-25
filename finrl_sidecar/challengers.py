@@ -163,9 +163,10 @@ def panel(job: dict) -> dict:
             if not np.isfinite(scores).all():
                 raise ValueError("Non-finite predictions")
             outputs[f"p{int(quantile * 100)}"] = scores
-        predicted = test[["decision_at", "symbol", "forward_excess_return"]].assign(
-            score=outputs["p50"]
-        )
+        columns = ["decision_at", "symbol", "forward_excess_return"]
+        if "feature_return_21" in features:
+            columns.append("feature_return_21")
+        predicted = test[columns].assign(score=outputs["p50"])
         if name == "lightgbm-quantiles":
             predicted = predicted.assign(**outputs)
         predictions.append(predicted)
@@ -190,6 +191,16 @@ def panel(job: dict) -> dict:
         "catboost": "catboost",
     }[name]
     metrics = ranking_metrics(result, name != "lambdamart")
+    if "feature_return_21" in result:
+        # Report the model and momentum comparator on identical, observable rows.
+        matched = result.loc[result["feature_return_21"].notna()]
+        if not matched.empty:
+            metrics["matched_momentum_comparison"] = {
+                "model": ranking_metrics(matched, name != "lambdamart"),
+                "momentum": ranking_metrics(
+                    matched.assign(score=matched["feature_return_21"]), False
+                ),
+            }
     if name == "lightgbm-quantiles":
         actual = result["forward_excess_return"]
         crossed = (result["p10"] > result["p50"]) | (result["p50"] > result["p90"])

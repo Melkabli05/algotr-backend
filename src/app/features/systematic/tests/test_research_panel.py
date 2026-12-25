@@ -1,0 +1,119 @@
+"""Synthetic fixtures verify mechanics only; no historical performance is asserted."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.features.systematic.research_panel import build_panel
+from app.quant.research_allocation import optimize
+
+
+def input_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
+    opens = pd.date_range("2024-01-01T14:30:00Z", periods=35, freq="B")
+    bars = pd.DataFrame(
+        [
+            {
+                "security_id": symbol,
+                "open_at": stamp,
+                "close_at": stamp + pd.Timedelta(hours=6),
+                "available_at": stamp + pd.Timedelta(hours=7),
+                "open": 100 + i * step,
+                "close": 101 + i * step,
+                "volume": 1000,
+            }
+            for symbol, step in (("market", 1), ("asset", 2))
+            for i, stamp in enumerate(opens)
+        ]
+    )
+    membership = pd.DataFrame(
+        [
+            {
+                "decision_at": opens[25] + pd.Timedelta(hours=8),
+                "available_at": opens[25],
+                "security_id": "asset",
+                "eligible": True,
+            }
+        ]
+    )
+    return bars, membership
+
+
+def test_panel_causal_features_and_labels() -> None:
+    bars, membership = input_frames()
+    facts = pd.DataFrame(
+        [
+            {
+                "security_id": "asset",
+                "available_at": "2024-01-01T00:00:00Z",
+                "feature_fund_quality": 2.0,
+            },
+            {
+                "security_id": "asset",
+                "available_at": "2024-02-20T00:00:00Z",
+                "feature_fund_quality": 99.0,
+            },
+        ]
+    )
+    first = build_panel(
+        bars,
+        membership,
+        benchmark="market",
+        horizon=5,
+        provenance="test fixture",
+        fundamentals=facts,
+    )
+    row = first.frame.iloc[0]
+    assert row["feature_fund_quality"] == 2
+    assert row["forward_excess_return"] == pytest.approx(162 / 152 - 131 / 126)
+    assert row["label_available_at"] > row["decision_at"]
+    assert first.manifest["trading_eligible"] is False
+    bars.loc[bars["open_at"] > row["decision_at"], "close"] *= 20
+    second = build_panel(
+        bars,
+        membership,
+        benchmark="market",
+        horizon=5,
+        provenance="test fixture",
+        fundamentals=facts,
+    )
+    features = [c for c in first.frame if c.startswith("feature_")]
+    pd.testing.assert_frame_equal(first.frame[features], second.frame[features])
+    assert first.manifest["source_sha256"] != second.manifest["source_sha256"]
+
+
+def test_panel_rejects_missing_outcome_and_future_membership() -> None:
+    bars, membership = input_frames()
+    last = bars.loc[bars["security_id"] == "asset"].index[31]
+    with pytest.raises(ValueError, match="unresolved label"):
+        build_panel(bars.drop(last), membership, benchmark="market", horizon=5, provenance="test")
+    membership["available_at"] = membership["decision_at"] + pd.Timedelta(seconds=1)
+    with pytest.raises(ValueError, match="eligibility"):
+        build_panel(bars, membership, benchmark="market", horizon=5, provenance="test")
+
+
+def test_missing_current_bar_not_forward_filled() -> None:
+    bars, membership = input_frames()
+    i = bars.loc[bars["security_id"] == "asset"].index[25]
+    bars.loc[i, "available_at"] = membership.iloc[0]["decision_at"] + pd.Timedelta(seconds=1)
+    with pytest.raises(ValueError, match="missing current close"):
+        build_panel(bars, membership, benchmark="market", horizon=5, provenance="test")
+
+
+def test_allocator_cash_caps_and_forced_exit() -> None:
+    names = ["a", "b", "c"]
+    history = pd.DataFrame(np.random.default_rng(1).normal(0, 0.01, (60, 3)), columns=names)
+    args = (
+        pd.Series([0.02, 0.01, 1.0], index=names),
+        history,
+        pd.Series([0.2, 0.1, 0.2], index=names),
+        pd.Series([True, True, False], index=names),
+        pd.Series([0.4, 0.4, 0.4], index=names),
+    )
+    result = optimize(*args, max_turnover=0.5, min_cash=0.3, cost_bps=10, risk_aversion=1)
+    assert result.weights["c"] == 0
+    assert result.weights.between(0, 0.4).all()
+    assert result.cash >= 0.3 - 1e-8
+    assert result.turnover <= 0.5 + 1e-8
+    assert result.weights.sum() + result.cash + result.estimated_cost == pytest.approx(1)
+    with pytest.raises(ValueError, match="Infeasible"):
+        optimize(*args, max_turnover=0.1, min_cash=0.3, cost_bps=10, risk_aversion=1)

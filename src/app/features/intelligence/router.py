@@ -1,8 +1,9 @@
 """Read-only and decision-evaluation API routes for the Algotr Intelligence Core."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Literal
 
+import empyrical
 import numpy as np
 import pandas as pd
 import sqlalchemy as sa
@@ -12,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.broker import CryptoData, StockData
 from app.core.database import transaction
-from app.core.tables import decisions
+from app.core.tables import compliance, decisions
 from app.features.intelligence import (
     copilot,
     counterfactual,
@@ -40,7 +41,7 @@ from app.features.intelligence.replay import ReplayManifest
 from app.features.intelligence.roles import RoleDispatchRequest, RoleDispatchResult
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
 from app.features.risk.sectors import SectorMap
-from app.features.systematic import backtest, ensemble
+from app.features.systematic import backtest, ensemble, signals
 from app.features.systematic.catalog import STRATEGIES
 from app.features.systematic.schemas import StrategySpec
 from app.quant import (
@@ -222,6 +223,16 @@ class OpportunitiesRequest(BaseModel, frozen=True):
     benchmark: str | None = None
     min_history: int = Field(default=60, ge=20, le=500)
     top_k: int = Field(default=20, ge=1, le=100)
+
+
+class OpportunitiesSnapshot(BaseModel, frozen=True):
+    """Canonical server-derived opportunity scan with explicit freshness metadata."""
+
+    generated_at: datetime
+    data_as_of: date | None
+    benchmark: str
+    universe_size: int
+    opportunities: list[Opportunity]
 
 
 class CommandCenterSnapshot(BaseModel, frozen=True):
@@ -902,6 +913,199 @@ def select_strategies_by_regime(
             current_regime=current_regime,
             weights=weights,
             regime_observations=obs,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/knowledge-graph/snapshot")
+def get_knowledge_graph_snapshot(
+    blast_from: str | None = None,
+    max_hops: int = Query(default=2, ge=1, le=5),
+    corr_threshold: float = Query(default=0.70, ge=0.0, le=1.0),
+) -> KnowledgeGraphResponse:
+    """Build a canonical server-derived financial knowledge graph from the strategy catalog."""
+    strategy_weights: dict[str, dict[str, float]] = {}
+    for name, spec in sorted(STRATEGIES.items()):
+        universe = [s.upper() for s in spec.universe if s.strip()]
+        if not universe:
+            continue
+        w = 1.0 / len(universe)
+        strategy_weights[name] = dict.fromkeys(universe, w)
+
+    with transaction() as connection:
+        comp_rows = connection.execute(sa.select(compliance.c.symbol, compliance.c.allowed)).all()
+    compliance_statuses = {
+        str(row.symbol).upper(): ("compliant" if bool(row.allowed) else "non_compliant")
+        for row in comp_rows
+    }
+
+    graph = knowledge_graph.build_knowledge_graph(
+        strategy_weights=strategy_weights,
+        sector_of=SectorMap().sector_of,
+        corr_threshold=corr_threshold,
+        compliance_statuses=compliance_statuses,
+    )
+    radius = (
+        knowledge_graph.blast_radius(graph, blast_from, max_hops=max_hops)
+        if blast_from is not None
+        else []
+    )
+    return KnowledgeGraphResponse(graph=graph, blast_radius=radius)
+
+
+@router.get("/capacity/{strategy_name}")
+def get_strategy_capacity(
+    strategy_name: str,
+    stocks: StockData,
+    crypto: CryptoData,
+    adv_notional: float = Query(default=10_000_000.0, gt=0.0),
+    spread_bps: float = Query(default=5.0, ge=0.0),
+    commission_bps: float = Query(default=0.0, ge=0.0),
+    impact_coeff: float = Query(default=0.10, ge=0.0),
+    max_participation: float = Query(default=0.05, gt=0.0, le=1.0),
+) -> CapacityReport:
+    """Compute a strategy's capacity decay envelope directly from its catalog history."""
+    if strategy_name not in STRATEGIES:
+        raise HTTPException(status_code=422, detail=f"Unknown strategy: {strategy_name}")
+    spec = STRATEGIES[strategy_name]
+    try:
+        prices = history.cached_prices(stocks, crypto, spec.universe)
+        rets = backtest.daily_returns(prices.closes, spec, opens=prices.opens).dropna()
+        if len(rets) < 20:
+            raise ValueError(f"Insufficient return history for {strategy_name}")
+        annual_vol = float(rets.std(ddof=1) * np.sqrt(spec.periods_per_year))
+        if not np.isfinite(annual_vol) or annual_vol <= 1e-12:
+            raise ValueError(f"Zero realized volatility for {strategy_name}")
+        raw_sharpe = float(empyrical.sharpe_ratio(rets, annualization=spec.periods_per_year))
+        gross_sharpe = raw_sharpe if np.isfinite(raw_sharpe) else 0.0
+        w = signals.weights(prices.closes, spec).fillna(0.0)
+        annual_turnover = float(
+            w.diff().abs().sum(axis=1).fillna(0.0).mean() * spec.periods_per_year
+        )
+        return capacity.estimate_capacity(
+            gross_sharpe,
+            annual_vol,
+            annual_turnover if np.isfinite(annual_turnover) else 0.0,
+            adv_notional,
+            spread_bps=spread_bps,
+            commission_bps=commission_bps,
+            impact_coeff=impact_coeff,
+            max_participation=max_participation,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/marketplace/snapshot")
+def get_marketplace_snapshot(
+    stocks: StockData,
+    crypto: CryptoData,
+    total_capital_usd: float = Query(default=100_000.0, ge=0.0),
+    max_strategy_share: float = Query(default=0.40, gt=0.0, le=1.0),
+    max_uncertainty: float = Query(default=0.80, gt=0.0, le=1.0),
+    min_net_sharpe: float = Query(default=0.20),
+) -> MarketplaceAllocation:
+    """Derive strategy proposals from catalog history and run marketplace allocation."""
+    stats: dict[str, tuple[float, float, float, float, float, pd.Series]] = {}
+    for name, spec in sorted(STRATEGIES.items()):
+        try:
+            prices = history.cached_prices(stocks, crypto, spec.universe)
+            rets = backtest.daily_returns(prices.closes, spec, opens=prices.opens).dropna()
+            if len(rets) < 20:
+                continue
+            ann_vol = float(rets.std(ddof=1) * np.sqrt(spec.periods_per_year))
+            if not np.isfinite(ann_vol) or ann_vol <= 1e-12:
+                continue
+            ann_ret = float(rets.mean() * spec.periods_per_year)
+            raw_sharpe = float(empyrical.sharpe_ratio(rets, annualization=spec.periods_per_year))
+            net_sharpe = raw_sharpe if np.isfinite(raw_sharpe) else 0.0
+            w = signals.weights(prices.closes, spec).fillna(0.0)
+            turnover = float(w.diff().abs().sum(axis=1).fillna(0.0).mean() * spec.periods_per_year)
+            stats[name] = (
+                ann_ret,
+                ann_vol,
+                net_sharpe,
+                turnover if np.isfinite(turnover) else 0.0,
+                float(spec.fee_bps),
+                rets,
+            )
+        except (ValueError, history.NotEnoughHistoryError):
+            continue
+
+    if not stats:
+        raise HTTPException(
+            status_code=422,
+            detail="No strategies had sufficient history for marketplace allocation",
+        )
+
+    returns_frame = pd.DataFrame({name: data[5] for name, data in stats.items()})
+    corr_matrix = returns_frame.corr() if len(stats) >= 2 else pd.DataFrame()
+    proposals: list[CapitalProposal] = []
+    for name, (ann_ret, ann_vol, net_sharpe, turnover, cost_bps, _rets) in stats.items():
+        if name in corr_matrix.columns and len(corr_matrix.columns) > 1:
+            others = corr_matrix[name].drop(labels=[name], errors="ignore").dropna()
+            avg_corr = float(np.clip(others.mean(), -1.0, 1.0)) if not others.empty else 0.0
+        else:
+            avg_corr = 0.0
+        uncert = float(min(1.0, max(0.05, 1.0 - max(net_sharpe, 0.0) / 2.0)))
+        proposals.append(
+            CapitalProposal(
+                strategy=name,
+                expected_annual_return=ann_ret,
+                expected_annual_vol=ann_vol,
+                uncertainty=uncert,
+                cost_bps=cost_bps,
+                annual_turnover=turnover,
+                liquidity_cap_usd=max(total_capital_usd, 1.0),
+                requested_capital_usd=total_capital_usd * max_strategy_share,
+                correlation_with_book=avg_corr,
+            )
+        )
+    return marketplace.allocate_marketplace(
+        proposals,
+        total_capital_usd,
+        max_strategy_share=max_strategy_share,
+        max_uncertainty=max_uncertainty,
+        min_net_sharpe=min_net_sharpe,
+    )
+
+
+@router.get("/opportunities/snapshot")
+def get_opportunities_snapshot(
+    stocks: StockData,
+    crypto: CryptoData,
+    benchmark: str = Query(default="SPUS", min_length=1, max_length=32),
+    min_history: int = Query(default=60, ge=20, le=500),
+    top_k: int = Query(default=20, ge=1, le=100),
+) -> OpportunitiesSnapshot:
+    """Scan catalog universe symbols and return ranked opportunities with freshness metadata."""
+    bench_name = benchmark.upper()
+    symbols = sorted(
+        {sym.upper() for spec in STRATEGIES.values() for sym in spec.universe if sym.strip()}
+        | {bench_name}
+    )
+    try:
+        closes = history.cached_closes(stocks, crypto, symbols)
+        found = opportunities.scan_opportunities(
+            closes,
+            benchmark_col=bench_name if bench_name in closes.columns else None,
+            min_history=min_history,
+            top_k=top_k,
+        )
+        data_as_of: date | None = None
+        if not closes.empty:
+            last_idx = closes.index[-1]
+            if isinstance(last_idx, pd.Timestamp):
+                data_as_of = date(last_idx.year, last_idx.month, last_idx.day)
+            elif isinstance(last_idx, date):
+                data_as_of = last_idx
+        return OpportunitiesSnapshot(
+            generated_at=datetime.now(UTC),
+            data_as_of=data_as_of,
+            benchmark=bench_name,
+            universe_size=len(symbols),
+            opportunities=found,
         )
     except (ValueError, history.NotEnoughHistoryError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

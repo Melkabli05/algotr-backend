@@ -22,8 +22,9 @@ class EvtTailEstimate(BaseModel, frozen=True):
     scale_beta: float
     var_99: float
     var_995: float
-    expected_shortfall_99: float
-    expected_shortfall_995: float
+    expected_shortfall_99: float | None
+    expected_shortfall_995: float | None
+    expected_shortfall_valid: bool = True
     tail_index: float | None
 
 
@@ -47,7 +48,7 @@ def _pot_quantile(
     xi: float,
     nu_ratio: float,
     confidence: float,
-) -> tuple[float, float]:
+) -> tuple[float, float | None]:
     tail_prob = 1.0 - confidence
     if nu_ratio <= 0.0 or tail_prob <= 0.0:
         return max(u, 0.0), max(u, 0.0)
@@ -56,6 +57,8 @@ def _pot_quantile(
     else:
         var_p = u + beta * np.log(nu_ratio / tail_prob)
     var_p = max(float(var_p), 0.0)
+    if xi >= 1.0:
+        return var_p, None
     es_p = (var_p + beta - xi * u) / (1.0 - xi)
     es_p = max(float(es_p), var_p)
     return var_p, es_p
@@ -120,12 +123,22 @@ def evt_pot_tail(
         )
 
     raw_xi, _loc, raw_beta = stats.genpareto.fit(excess, floc=0.0)
-    xi = float(np.clip(raw_xi, -0.5, 0.95))
+    xi = float(raw_xi)
     beta = float(max(raw_beta, 1e-9))
+    if not np.isfinite(xi) or not np.isfinite(beta) or beta <= 0.0:
+        raise ValueError("Unstable GPD fit: non-finite shape or non-positive scale")
     nu_ratio = n_exceed / n_total
 
-    v99, es99 = _pot_quantile(u, beta, xi, nu_ratio, 0.99)
-    v995, es995 = _pot_quantile(u, beta, xi, nu_ratio, 0.995)
+    if xi >= 1.0:
+        v99, _ = _pot_quantile(u, beta, xi, nu_ratio, 0.99)
+        v995, _ = _pot_quantile(u, beta, xi, nu_ratio, 0.995)
+        es_99_est: float | None = None
+        es_995_est: float | None = None
+        es_valid = False
+    else:
+        v99, es_99_est = _pot_quantile(u, beta, xi, nu_ratio, 0.99)
+        v995, es_995_est = _pot_quantile(u, beta, xi, nu_ratio, 0.995)
+        es_valid = True
     tail_index = (1.0 / xi) if xi > 1e-6 else None
 
     return EvtTailEstimate(
@@ -136,8 +149,9 @@ def evt_pot_tail(
         scale_beta=beta,
         var_99=v99,
         var_995=v995,
-        expected_shortfall_99=es99,
-        expected_shortfall_995=es995,
+        expected_shortfall_99=es_99_est,
+        expected_shortfall_995=es_995_est,
+        expected_shortfall_valid=es_valid,
         tail_index=tail_index,
     )
 

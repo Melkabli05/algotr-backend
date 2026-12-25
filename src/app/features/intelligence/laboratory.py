@@ -40,6 +40,8 @@ class LaboratoryReport(BaseModel, frozen=True):
     sessions: int
     fee_bps: float
     initial_equity: float
+    pbo: float | None = None
+    trial_count: int = 0
 
 
 def run_laboratory(
@@ -50,6 +52,7 @@ def run_laboratory(
     fee_bps: float = 10.0,
     initial_equity: float = 100_000.0,
     clone_threshold: float = 0.85,
+    trial_count: int | None = None,
 ) -> LaboratoryReport:
     """Evaluate competing strategies on identical dates, costs, and initial capital."""
     if not specs:
@@ -63,7 +66,9 @@ def run_laboratory(
             f"Need more than {max_warmup + 2} sessions for fair comparison; got {len(closes)}"
         )
 
-    trials = max(len(specs), 1)
+    # Use the persistent platform-wide rule registry when supplied; never undercount
+    # the experiment history by counting only the candidates in this one request.
+    trials = max(len(specs), trial_count or 0)
     ordered_closes = closes.sort_index()
     ordered_opens = opens.sort_index() if opens is not None and not opens.empty else None
     common_index = ordered_closes.index[max_warmup:]
@@ -114,6 +119,12 @@ def run_laboratory(
     raw_scores.sort(key=lambda s: (s.deflated_sharpe, s.net_sharpe), reverse=True)
     ranked = [item.model_copy(update={"rank": idx}) for idx, item in enumerate(raw_scores, start=1)]
     winner = ranked[0].strategy_name if ranked and ranked[0].net_sharpe > 0.0 else None
+    return_matrix = pd.DataFrame(returns_map).dropna(how="any")
+    pbo = (
+        validation.probability_of_overfitting(return_matrix)
+        if return_matrix.shape[1] >= 2 and len(return_matrix) >= validation.PBO_PARTITIONS * 2
+        else None
+    )
     clone_pairs = dna.detect_clones(pd.DataFrame(returns_map), clone_threshold=clone_threshold)
 
     return LaboratoryReport(
@@ -125,4 +136,6 @@ def run_laboratory(
         sessions=len(common_index),
         fee_bps=float(fee_bps),
         initial_equity=float(initial_equity),
+        pbo=pbo,
+        trial_count=trials,
     )

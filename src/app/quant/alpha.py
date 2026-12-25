@@ -107,7 +107,17 @@ def ic_summary(ic: pd.Series) -> ICSummary:
         )
     std_ic = float(clean.std(ddof=1))
     icir = mean_ic / std_ic if std_ic > 0.0 else 0.0
-    t_stat = float(icir * np.sqrt(n))
+    # Daily IC observations are serially dependent, especially for overlapping horizons.
+    centered = clean.to_numpy(dtype=float) - mean_ic
+    variance = float(np.dot(centered, centered) / n)
+    bandwidth = min(n - 1, max(1, int(4 * (n / 100) ** (2 / 9))))
+    long_run_ratio = 1.0
+    if variance > 1e-18:
+        for lag in range(1, bandwidth + 1):
+            rho = float(np.dot(centered[lag:], centered[:-lag]) / ((n - lag) * variance))
+            long_run_ratio += 2.0 * (1.0 - lag / (bandwidth + 1.0)) * rho
+    effective_n = float(np.clip(n / max(long_run_ratio, 1.0), 2.0, n))
+    t_stat = float(icir * np.sqrt(effective_n))
     return ICSummary(
         mean_ic=mean_ic,
         std_ic=std_ic,

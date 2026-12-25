@@ -38,6 +38,7 @@ class ExperimentRequest(BaseModel, frozen=True):
     spec: StrategySpec | None = None
     benchmark: str = "SPUS"
     train_fraction: float = Field(default=0.60, ge=0.20, le=0.85)
+    # Deprecated client hint; the API derives the trial count from the persistent registry.
     trials: int = Field(default=1, ge=1)
     thresholds: AcceptanceThresholds = Field(default_factory=AcceptanceThresholds)
     archive_on_reject: bool = False
@@ -49,7 +50,7 @@ class ExperimentVerdict(BaseModel, frozen=True):
 
     strategy_name: str
     approved: bool
-    verdict: Literal["approved", "rejected"]
+    verdict: Literal["approved", "rejected", "inconclusive"]
     oos_days: int
     net_sharpe: float
     net_cagr: float
@@ -57,6 +58,7 @@ class ExperimentVerdict(BaseModel, frozen=True):
     turnover_annual: float
     deflated_sharpe: float
     pbo: float | None
+    trial_count: int = 0
     benchmark_alpha_annual: float
     benchmark_beta: float
     information_ratio: float
@@ -91,6 +93,7 @@ def run_experiment(
     benchmark_closes: pd.Series | None = None,
     train_fraction: float = 0.60,
     trials: int = 1,
+    pbo: float | None = None,
     thresholds: AcceptanceThresholds | None = None,
 ) -> ExperimentVerdict:
     """Run a strictly chronological OOS experiment on `spec` and return an automated verdict."""
@@ -155,25 +158,38 @@ def run_experiment(
         reasons.append(f"OOS Sharpe {net_sharpe:.2f} < minimum {cfg.min_oos_sharpe:.2f}")
     if max_dd > cfg.max_drawdown:
         reasons.append(f"Max drawdown {max_dd:.2%} > maximum {cfg.max_drawdown:.2%}")
+    if trials < 2:
+        reasons.append("Multiple-testing evidence unavailable: fewer than two registered trials")
     if dsr < cfg.min_dsr:
         reasons.append(f"Deflated Sharpe {dsr:.2f} < minimum {cfg.min_dsr:.2f}")
+    if pbo is None:
+        reasons.append(
+            "PBO unavailable: a single-candidate experiment cannot estimate backtest overfitting"
+        )
+    elif pbo > cfg.max_pbo:
+        reasons.append(f"PBO {pbo:.2f} > maximum {cfg.max_pbo:.2f}")
     if cfg.require_beat_benchmark and bench_attr.information_ratio <= 0.0:
         reasons.append(
             f"Information ratio {bench_attr.information_ratio:.2f} <= 0 (did not beat benchmark)"
         )
 
+    inconclusive = trials < 2 or pbo is None
     approved = len(reasons) == 0
+    verdict: Literal["approved", "rejected", "inconclusive"] = (
+        "inconclusive" if inconclusive else "approved" if approved else "rejected"
+    )
     return ExperimentVerdict(
         strategy_name=spec.name,
         approved=approved,
-        verdict="approved" if approved else "rejected",
+        verdict=verdict,
         oos_days=oos_days,
         net_sharpe=net_sharpe,
         net_cagr=net_cagr,
         max_drawdown=max_dd,
         turnover_annual=turnover_annual,
         deflated_sharpe=dsr,
-        pbo=None,
+        pbo=pbo,
+        trial_count=trials,
         benchmark_alpha_annual=bench_attr.alpha_annual,
         benchmark_beta=bench_attr.beta,
         information_ratio=bench_attr.information_ratio,

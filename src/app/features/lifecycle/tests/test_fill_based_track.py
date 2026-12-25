@@ -156,3 +156,32 @@ def test_fill_based_track_applies_weekend_fill_on_next_session(
     # Sunday fill applied on Monday (2026-06-01); NAV tracks 100 -> 102 -> 104 -> 103 -> 106.
     assert len(track.returns) == 4
     assert track.returns.iloc[0] == pytest.approx(0.02)
+
+
+def test_shadow_gate_never_falls_back_to_backtest_without_forward_fills(
+    database: sa.engine.Engine,
+) -> None:
+    closes = _closes()
+    spec = STRATEGIES["halal-etf-trend"]
+    version_id = uuid4()
+    with database.begin() as conn:
+        conn.execute(
+            sa.insert(strategy_versions).values(
+                id=version_id,
+                strategy=spec.name,
+                code_hash="no-fills",
+                params=spec.model_dump(mode="json"),
+                engine="vectorized-daily",
+            )
+        )
+        lifecycle = Lifecycle(lambda _spec: history.Prices(closes, closes))
+        row = SimpleNamespace(
+            stage="shadow", stage_since=datetime(2026, 6, 1, tzinfo=UTC), version_id=version_id
+        )
+        backtest_track = Track(
+            pd.Series([0.01] * 100, index=pd.bdate_range("2026-06-01", periods=100)), 252
+        )
+        found = lifecycle.gates_for(conn, spec, row, backtest_track, pd.DataFrame(), closes=closes)
+    assert len(found) == 1
+    assert found[0].passed is False
+    assert "backtest fallback is prohibited" in found[0].detail

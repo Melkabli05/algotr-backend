@@ -60,7 +60,8 @@ def test_run_experiment_approves_strong_trend_and_rejects_weak_series() -> None:
         strong.closes,
         opens=strong.opens,
         train_fraction=0.50,
-        trials=1,
+        trials=5,
+        pbo=0.10,
         thresholds=AcceptanceThresholds(
             min_oos_sharpe=0.50,
             max_drawdown=0.25,
@@ -71,6 +72,7 @@ def test_run_experiment_approves_strong_trend_and_rejects_weak_series() -> None:
     assert approved.approved is True
     assert approved.verdict == "approved"
     assert approved.reasons == []
+    assert approved.pbo == pytest.approx(0.10)
     assert approved.regime_breakdown
 
     weak = _trend_prices(spec.universe, drift=-0.002, n=480, seed=9)
@@ -80,6 +82,7 @@ def test_run_experiment_approves_strong_trend_and_rejects_weak_series() -> None:
         opens=weak.opens,
         train_fraction=0.50,
         trials=5,
+        pbo=0.10,
     )
     assert rejected.approved is False
     assert rejected.verdict == "rejected"
@@ -224,3 +227,24 @@ def test_research_factory_and_copilot_routes(
     cp = client.post("/intelligence/copilot/ask", json={"question": "Show system status"})
     assert cp.status_code == 200
     assert cp.json()["intent"] == "summary"
+
+
+def test_research_factory_rejects_missing_multiple_testing_and_pbo_evidence() -> None:
+    spec = STRATEGIES["halal-etf-trend"]
+    prices = _trend_prices(spec.universe, drift=0.0025, n=480, seed=3)
+    verdict = factory.run_experiment(
+        spec,
+        prices.closes,
+        opens=prices.opens,
+        train_fraction=0.50,
+        trials=1,
+        pbo=None,
+        thresholds=AcceptanceThresholds(
+            min_oos_sharpe=0.0, max_drawdown=1.0, min_dsr=0.0, min_oos_days=60
+        ),
+    )
+    assert verdict.approved is False
+    assert verdict.pbo is None
+    assert verdict.trial_count == 1
+    assert any("fewer than two registered trials" in reason for reason in verdict.reasons)
+    assert any("PBO unavailable" in reason for reason in verdict.reasons)

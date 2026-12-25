@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -12,12 +13,12 @@ from app.features.lifecycle import gates, service
 from app.features.lifecycle.gates import Track
 from app.features.lifecycle.router import get_lifecycle
 from app.features.lifecycle.service import Lifecycle
-from app.features.systematic import signals
+from app.features.systematic import backtest, signals
 from app.features.systematic.catalog import STRATEGIES
 from app.features.systematic.schemas import StrategyName, StrategySpec
 from app.features.systematic.tests.support import downtrend, uptrend
 from app.main import app
-from app.quant import history
+from app.quant import history, proxy
 
 ETF: StrategyName = "halal-etf-trend"
 
@@ -33,6 +34,12 @@ def prices_of(make: Any) -> service.Prices:
 def stage_of(database: Engine, name: str) -> Any:
     with database.connect() as connection:
         return connection.execute(sa.select(strategies).where(strategies.c.name == name)).one()
+
+
+def research_result(passed: bool) -> Any:
+    return SimpleNamespace(
+        checks=[SimpleNamespace(name=f"gate-{index}", passed=passed) for index in range(5)]
+    )
 
 
 def put_in(database: Engine, name: str, stage: str, days_ago: int) -> None:
@@ -63,7 +70,7 @@ def test_divergence_is_half_the_summed_weight_gap_averaged_over_shared_days() ->
     assert gates.divergence(recorded, {}) is None
 
 
-def test_bootstrap_keeps_what_the_autopilot_trades_live_and_starts_the_rest_in_research(
+def test_bootstrap_imports_existing_autopilot_strategies_into_research(
     database: Engine,
 ) -> None:
     lifecycle = Lifecycle(prices_of(uptrend))
@@ -72,15 +79,17 @@ def test_bootstrap_keeps_what_the_autopilot_trades_live_and_starts_the_rest_in_r
 
     states = {state.name: state for state in lifecycle.states()}
     assert set(states) == set(STRATEGIES)
-    assert (states[ETF].stage, states[ETF].capital) == ("live", 1.0)
+    assert (states[ETF].stage, states[ETF].capital) == ("research", 0.0)
     assert (states["btc-trend-200"].stage, states["btc-trend-200"].capital) == ("research", 0.0)
-    assert lifecycle.trading() == [ETF]
+    assert lifecycle.trading() == []
     assert {event.actor for event in lifecycle.events()} == {"bootstrap"}
 
 
-def test_a_rule_that_clears_every_fold_is_validated_and_its_decision_recorded(
-    database: Engine,
+def test_a_rule_that_passes_all_research_checks_is_validated_and_its_decision_recorded(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(backtest, "run", lambda *args, **kwargs: research_result(True))
+    monkeypatch.setattr(proxy, "market", lambda: pd.Series(dtype=float))
     lifecycle = Lifecycle(prices_of(uptrend))
     lifecycle.bootstrap([])
 
@@ -98,7 +107,11 @@ def test_a_rule_that_clears_every_fold_is_validated_and_its_decision_recorded(
     assert len(sessions) == 1
 
 
-def test_a_rule_that_fails_its_folds_stays_in_research_and_says_why(database: Engine) -> None:
+def test_a_rule_that_fails_research_checks_stays_in_research_and_says_why(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backtest, "run", lambda *args, **kwargs: research_result(False))
+    monkeypatch.setattr(proxy, "market", lambda: pd.Series(dtype=float))
     lifecycle = Lifecycle(prices_of(downtrend))
     lifecycle.bootstrap([])
 
@@ -106,7 +119,8 @@ def test_a_rule_that_fails_its_folds_stays_in_research_and_says_why(database: En
 
     state = lifecycle.state(ETF)
     assert state.stage == "research" and state.next_stage == "validated"
-    assert not state.gates[0].passed and "Fold Sharpes" in state.gates[0].detail
+    assert len(state.gates) == 5
+    assert not any(gate.passed for gate in state.gates)
 
 
 def test_a_change_of_code_sends_a_live_strategy_back_to_research(
@@ -114,6 +128,10 @@ def test_a_change_of_code_sends_a_live_strategy_back_to_research(
 ) -> None:
     lifecycle = Lifecycle(prices_of(downtrend))
     lifecycle.bootstrap([ETF])
+    with database.begin() as connection:
+        connection.execute(
+            sa.update(strategies).where(strategies.c.name == ETF).values(stage="live", capital=1.0)
+        )
     before = lifecycle.state(ETF).version.id
     monkeypatch.setattr(service, "code_hash", lambda spec: f"changed-{spec.name}")
 
@@ -132,6 +150,10 @@ def reword(**changes: Any) -> None:
 def test_new_wording_keeps_a_live_strategy_live(database: Engine) -> None:
     lifecycle = Lifecycle(prices_of(downtrend))
     lifecycle.bootstrap([ETF])
+    with database.begin() as connection:
+        connection.execute(
+            sa.update(strategies).where(strategies.c.name == ETF).values(stage="live", capital=1.0)
+        )
     before = stage_of(database, ETF)
     reword(description="The same rule, described better")
 
@@ -146,6 +168,10 @@ def test_new_wording_keeps_a_live_strategy_live(database: Engine) -> None:
 def test_a_new_parameter_still_sends_a_live_strategy_back_to_research(database: Engine) -> None:
     lifecycle = Lifecycle(prices_of(downtrend))
     lifecycle.bootstrap([ETF])
+    with database.begin() as connection:
+        connection.execute(
+            sa.update(strategies).where(strategies.c.name == ETF).values(stage="live", capital=1.0)
+        )
     reword(window=150, description="Faster")
 
     lifecycle.evaluate()
@@ -290,3 +316,42 @@ def test_decisions_logged_before_a_rewording_still_count(database: Engine) -> No
     lifecycle.evaluate()
 
     assert stage_of(database, ETF).stage == "shadow"
+
+
+def test_manual_stage_change_cannot_bypass_promotion_gates(database: Engine) -> None:
+    lifecycle = Lifecycle(prices_of(uptrend))
+    lifecycle.bootstrap([])
+    with pytest.raises(service.ApprovalError, match="only demote"):
+        lifecycle.set_stage(ETF, "live", "force promotion")
+    assert lifecycle.state(ETF).stage == "research"
+
+
+def test_retired_strategy_cannot_be_reactivated_by_manual_override(database: Engine) -> None:
+    lifecycle = Lifecycle(prices_of(uptrend))
+    lifecycle.bootstrap([])
+    lifecycle.set_stage(ETF, "retired", "No longer maintained")
+    with pytest.raises(service.ApprovalError, match="cannot be reactivated"):
+        lifecycle.set_stage(ETF, "research", "Bring it back")
+
+
+def test_bootstrap_revokes_legacy_live_stage_created_by_old_bootstrap(
+    database: Engine,
+) -> None:
+    lifecycle = Lifecycle(prices_of(uptrend))
+    lifecycle.bootstrap([])
+    with database.begin() as connection:
+        row = connection.execute(sa.select(strategies).where(strategies.c.name == ETF)).one()
+        lifecycle.move(
+            connection,
+            ETF,
+            "research",
+            "live",
+            row.version_id,
+            "bootstrap",
+            "Legacy autopilot import",
+            [],
+        )
+    lifecycle.bootstrap([ETF])
+    assert lifecycle.state(ETF).stage == "research"
+    assert lifecycle.trading() == []
+    assert "Legacy unverified promotion revoked" in lifecycle.events()[0].reason

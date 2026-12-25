@@ -82,6 +82,7 @@ from app.features.scanner.sentiment import MODEL_DIR as FINBERT_DIR
 from app.features.scanner.sentiment import Scorer, assert_model_license
 from app.features.scanner.service import ROOT, Scanner
 from app.features.strategies.router import router as strategies_router
+from app.features.systematic import lab
 from app.features.systematic.agents import AgentDesk
 from app.features.systematic.automation import Automation
 from app.features.systematic.catalog import STRATEGIES, open_registry
@@ -172,6 +173,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         warm_cache=True,
         audit_store=audit_store,
     )
+    app.state.automation.require_lifecycle = True
     app.state.automation.link = PlatformLink()
     app.state.automation.publish()
     app.state.automation.start()
@@ -209,7 +211,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.lifecycle = Lifecycle(
         lambda spec: history.cached_prices(
             get_stock_data_client(), get_crypto_data_client(), spec.universe
-        )
+        ),
+        search=lambda: lab.search(audit_store),
     )
     try:
         app.state.lifecycle.bootstrap(app.state.automation.state.active or [])

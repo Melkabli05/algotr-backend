@@ -173,3 +173,34 @@ def test_operational_stress_and_cash_flow_projection() -> None:
     assert plan.required_reserve_usd == pytest.approx(10_000.0)
     assert plan.investable_capital_usd == pytest.approx(90_000.0)
     assert plan.p10_terminal <= plan.median_terminal <= plan.p90_terminal
+
+
+def test_marketplace_uses_pairwise_correlation_and_requires_complete_matrix() -> None:
+    proposals = [
+        marketplace.CapitalProposal(
+            strategy=name,
+            expected_annual_return=0.15,
+            expected_annual_vol=0.10,
+            uncertainty=0.10,
+            liquidity_cap_usd=1_000_000.0,
+            requested_capital_usd=1_000_000.0,
+        )
+        for name in ("trend_a", "trend_b", "diversifier")
+    ]
+    independent = {
+        "trend_a": {"trend_b": 0.0, "diversifier": 0.0},
+        "trend_b": {"trend_a": 0.0, "diversifier": 0.0},
+        "diversifier": {"trend_a": 0.0, "trend_b": 0.0},
+    }
+    correlated = {
+        "trend_a": {"trend_b": 0.95, "diversifier": 0.0},
+        "trend_b": {"trend_a": 0.95, "diversifier": 0.0},
+        "diversifier": {"trend_a": 0.0, "trend_b": 0.0},
+    }
+    base = marketplace.allocate_marketplace(proposals, 1_000_000.0, correlations=independent)
+    adjusted = marketplace.allocate_marketplace(proposals, 1_000_000.0, correlations=correlated)
+    assert adjusted.allocation_method == "pairwise_correlation_adjusted_heuristic"
+    assert adjusted.scores["diversifier"] > adjusted.scores["trend_a"]
+    assert base.allocation_method == "pairwise_correlation_adjusted_heuristic"
+    with pytest.raises(ValueError, match="complete, symmetric"):
+        marketplace.allocate_marketplace(proposals, 1_000_000.0, correlations={"trend_a": {}})

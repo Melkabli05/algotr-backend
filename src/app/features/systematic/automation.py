@@ -109,6 +109,8 @@ class Automation:
         self.sizing: SizingGuard | None = None
         self.agents: AgentSignal | None = None
         self.lifecycle: StageGate | None = None
+        # Production startup sets this true: no strategy may trade before lifecycle is healthy.
+        self.require_lifecycle = False
         self.link: targets.PlatformLink | None = None
 
     def _load(self) -> State:
@@ -242,8 +244,11 @@ class Automation:
 
     def stage_capital(self, name: str) -> float:
         """In automatic mode a strategy trades the share of its capital its stage allows."""
-        if self.lifecycle is None or not self.state.config.automatic or name == ENSEMBLE:
-            return 1.0
+        if name == ENSEMBLE:
+            return 0.0 if self.require_lifecycle and self.lifecycle is None else 1.0
+        if self.lifecycle is None:
+            return 0.0 if self.require_lifecycle else 1.0
+        # Lifecycle capital caps apply in both automatic and manually selected modes.
         return self.lifecycle.capital(name)
 
     def _sleeve_request(self) -> rebalance.SleeveRequest | None:
@@ -300,10 +305,18 @@ class Automation:
 
         Before the first judgement the admitted ones are simply those passing today.
         """
-        if not config.automatic:
-            return [name for name in config.strategies if name not in config.paused]
+        if self.require_lifecycle and self.lifecycle is None:
+            return []
         if self.lifecycle is not None:
             staged = set(self.lifecycle.trading())
+            if not config.automatic:
+                return [
+                    name
+                    for name in config.strategies
+                    if name in staged
+                    and name not in config.paused
+                    and (config.crypto or not is_crypto(STRATEGIES[name]))
+                ]
             return [
                 name
                 for name, spec in STRATEGIES.items()
@@ -311,6 +324,8 @@ class Automation:
                 and name not in config.paused
                 and (config.crypto or not is_crypto(spec))
             ]
+        if not config.automatic:
+            return [name for name in config.strategies if name not in config.paused]
         admitted: list[str] = (
             self.state.active
             if self.state.active is not None
@@ -364,7 +379,8 @@ class Automation:
     def ensemble_admitted(self, config: AutomationConfig) -> bool:
         """Whether the agents' ensemble trades: automatic mode, and judged in like any rule."""
         return (
-            self.agents is not None
+            (not self.require_lifecycle or self.lifecycle is not None)
+            and self.agents is not None
             and config.automatic
             and self.state.active is not None
             and ENSEMBLE in self.state.active

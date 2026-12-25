@@ -141,3 +141,16 @@ def test_evaluate_signal_returns_complete_alpha_report() -> None:
     assert "trending" in report.by_regime
     assert report.incremental_ic is not None
     assert report.incremental_ic.mean_ic > 0.3
+
+
+def test_ic_t_statistic_is_reduced_for_serially_dependent_ic() -> None:
+    rng = np.random.default_rng(2026)
+    innovations = rng.normal(0.0, 0.01, size=500)
+    iid = pd.Series(0.002 + innovations)
+    ar = np.zeros_like(innovations)
+    for index in range(1, len(ar)):
+        ar[index] = 0.9 * ar[index - 1] + innovations[index]
+    dependent = pd.Series(0.002 + ar)
+    iid_summary = alpha.ic_summary(iid)
+    dependent_summary = alpha.ic_summary(dependent)
+    assert abs(dependent_summary.t_stat) < abs(iid_summary.t_stat)

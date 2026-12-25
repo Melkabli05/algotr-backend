@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.broker import CryptoData, StockData
 from app.core.database import transaction
-from app.core.tables import compliance, decisions
+from app.core.tables import compliance, decisions, strategy_trials
 from app.features.intelligence import (
     copilot,
     counterfactual,
@@ -42,7 +42,7 @@ from app.features.intelligence.roles import RoleDispatchRequest, RoleDispatchRes
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
 from app.features.risk.sectors import SectorMap
 from app.features.systematic import backtest, ensemble, signals
-from app.features.systematic.catalog import STRATEGIES
+from app.features.systematic.catalog import STRATEGIES, backfill_trials, record_trial
 from app.features.systematic.schemas import StrategySpec
 from app.quant import (
     capacity,
@@ -174,6 +174,7 @@ class MarketplaceRequest(BaseModel, frozen=True):
     max_strategy_share: float = Field(default=0.40, gt=0.0, le=1.0)
     max_uncertainty: float = Field(default=0.80, gt=0.0, le=1.0)
     min_net_sharpe: float = 0.20
+    correlations: dict[str, dict[str, float]] | None = None
 
 
 class CrossMarketRequest(BaseModel, frozen=True):
@@ -433,13 +434,24 @@ def evaluate_research_experiment(
             bench_df = history.cached_closes(stocks, crypto, [bench_name])
             if bench_name in bench_df.columns:
                 benchmark_closes = bench_df[bench_name]
+        # Register every distinct candidate rule persistently. Client-supplied trial counts are
+        # not evidence and are deliberately ignored for multiple-testing correction.
+        with transaction() as connection:
+            backfill_trials(connection)
+            record_trial(connection, spec, "preview", spec.name)
+            trial_count = int(
+                connection.execute(
+                    sa.select(sa.func.count()).select_from(strategy_trials)
+                ).scalar_one()
+            )
         verdict = research_factory.run_experiment(
             spec,
             prices.closes,
             opens=prices.opens,
             benchmark_closes=benchmark_closes,
             train_fraction=request.train_fraction,
-            trials=request.trials,
+            trials=trial_count,
+            pbo=None,
             thresholds=request.thresholds,
         )
         spec_dump = spec.model_dump(mode="json")
@@ -447,7 +459,7 @@ def evaluate_research_experiment(
         archived_id: str | None = None
         with transaction() as connection:
             prior_hits = len(graveyard.find_prior_failures(connection, spec_dump))
-            if not verdict.approved and request.archive_on_reject:
+            if verdict.verdict == "rejected" and request.archive_on_reject:
                 entry = graveyard.bury_strategy(
                     connection,
                     GraveyardRecordRequest(
@@ -626,6 +638,7 @@ def run_marketplace(request: MarketplaceRequest) -> MarketplaceAllocation:
             max_strategy_share=request.max_strategy_share,
             max_uncertainty=request.max_uncertainty,
             min_net_sharpe=request.min_net_sharpe,
+            correlations=request.correlations,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -831,6 +844,15 @@ def run_digital_laboratory(
     universe = sorted({sym for spec in specs for sym in spec.universe})
     try:
         prices = history.cached_prices(stocks, crypto, universe)
+        with transaction() as connection:
+            backfill_trials(connection)
+            for spec in specs:
+                record_trial(connection, spec, "preview", spec.name)
+            trial_count = int(
+                connection.execute(
+                    sa.select(sa.func.count()).select_from(strategy_trials)
+                ).scalar_one()
+            )
         return laboratory.run_laboratory(
             specs,
             prices.closes,
@@ -838,6 +860,7 @@ def run_digital_laboratory(
             fee_bps=request.fee_bps,
             initial_equity=request.initial_equity,
             clone_threshold=request.clone_threshold,
+            trial_count=trial_count,
         )
     except (ValueError, history.NotEnoughHistoryError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

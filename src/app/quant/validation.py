@@ -11,6 +11,26 @@ EULER_GAMMA = 0.5772156649015329
 CONFIDENCE = 0.95
 
 
+def effective_sample_size(returns: pd.Series) -> float:
+    """Conservative effective sample size using a Bartlett/Newey-West long-run variance."""
+    values = returns.dropna().to_numpy(dtype=float)
+    n = len(values)
+    if n < 3:
+        return float(n)
+    centered = values - values.mean()
+    variance = float(np.dot(centered, centered) / n)
+    if variance <= 1e-18:
+        return float(n)
+    bandwidth = min(n - 1, max(1, int(4 * (n / 100) ** (2 / 9))))
+    long_run_ratio = 1.0
+    for lag in range(1, bandwidth + 1):
+        rho = float(np.dot(centered[lag:], centered[:-lag]) / ((n - lag) * variance))
+        weight = 1.0 - lag / (bandwidth + 1.0)
+        long_run_ratio += 2.0 * weight * rho
+    # Never allow negative serial dependence to manufacture more observations than exist.
+    return float(np.clip(n / max(long_run_ratio, 1.0), 2.0, n))
+
+
 def probabilistic_sharpe(returns: pd.Series, benchmark: float = 0.0) -> float:
     """Chance the true per-period Sharpe ratio beats `benchmark`, allowing for skew and fat tails.
 
@@ -23,8 +43,9 @@ def probabilistic_sharpe(returns: pd.Series, benchmark: float = 0.0) -> float:
     kurtosis = float(stats.kurtosis(returns, fisher=False))
     spread = 1 - skew * sharpe + (kurtosis - 1) / 4 * sharpe**2
     if not np.isfinite(spread) or spread <= 0.0:
-        return 1.0 if sharpe > benchmark else 0.0
-    return float(stats.norm.cdf((sharpe - benchmark) * np.sqrt(len(returns) - 1) / np.sqrt(spread)))
+        return 0.0
+    n_eff = max(2.0, effective_sample_size(returns))
+    return float(stats.norm.cdf((sharpe - benchmark) * np.sqrt(n_eff - 1.0) / np.sqrt(spread)))
 
 
 def expected_max_sharpe(trials: int, observations: int, spread: float | None = None) -> float:
@@ -51,7 +72,8 @@ def deflated_sharpe(returns: pd.Series, trials: int, spread: float | None = None
 
     Bailey and López de Prado, "The Deflated Sharpe Ratio" (2014).
     """
-    return probabilistic_sharpe(returns, expected_max_sharpe(trials, len(returns), spread))
+    observations = max(2, int(effective_sample_size(returns)))
+    return probabilistic_sharpe(returns, expected_max_sharpe(trials, observations, spread))
 
 
 HURDLE_T = 3.0
@@ -65,7 +87,8 @@ def sharpe_t_statistic(returns: pd.Series) -> float:
     """
     if returns.std(ddof=1) == 0:
         return 0.0
-    return float(returns.mean() / returns.std(ddof=1) * np.sqrt(len(returns)))
+    n_eff = effective_sample_size(returns)
+    return float(returns.mean() / returns.std(ddof=1) * np.sqrt(n_eff))
 
 
 def probability_of_overfitting(

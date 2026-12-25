@@ -430,3 +430,112 @@ def marginal_portfolio_impact(
         single_name_breaches=concentration.single_name_breaches,
         sector_breaches=concentration.sector_breaches,
     )
+
+
+def operational_stress(
+    weights: Mapping[str, float],
+    asset_returns: pd.DataFrame,
+    *,
+    spread_bps: float = 5.0,
+    delay_days: int = 3,
+) -> list[WhatIfResult]:
+    """Simulate liquidity-freeze (5x spread) and execution-delay gap stress scenarios."""
+    clean = {str(k).upper(): float(v) for k, v in weights.items() if float(v) != 0.0}
+    gross = float(sum(abs(v) for v in clean.values()))
+    spread_loss = -gross * (5.0 * max(spread_bps, 0.0)) / 10_000.0
+
+    upper = asset_returns.copy()
+    upper.columns = pd.Index([str(c).upper() for c in upper.columns])
+    present = [sym for sym in clean if sym in upper.columns]
+    delay_loss = 0.0
+    if present and len(upper) >= max(delay_days, 1):
+        w_vec = pd.Series({sym: clean[sym] for sym in present}, dtype=float)
+        port = (upper[present].fillna(0.0) @ w_vec).astype(float)
+        rolling_delay = (1.0 + port).rolling(max(delay_days, 1)).apply(np.prod, raw=True) - 1.0
+        clean_delay = rolling_delay.dropna()
+        if not clean_delay.empty:
+            delay_loss = float(min(0.0, float(clean_delay.min())))
+
+    return [
+        WhatIfResult(
+            name="liquidity_freeze_5x_spread",
+            description="Bid/ask spreads widen 5x across all positions during liquidation.",
+            portfolio_return=float(spread_loss),
+            detail=(
+                f"Full turnover of {gross:.1%} gross exposure at {5.0 * spread_bps:.1f} bps "
+                f"costs {spread_loss:.2%}."
+            ),
+        ),
+        WhatIfResult(
+            name=f"execution_delay_{delay_days}d_gap",
+            description=f"Orders delayed {delay_days} sessions during worst historical move.",
+            portfolio_return=float(delay_loss),
+            detail=f"Worst realized {delay_days}-session portfolio move is {delay_loss:.2%}.",
+        ),
+    ]
+
+
+class CashFlowPlan(BaseModel, frozen=True):
+    """Monte Carlo projection of portfolio equity with contributions, withdrawals, and reserve."""
+
+    months: int
+    paths: int
+    initial_capital: float
+    monthly_contribution: float
+    monthly_withdrawal: float
+    reserve_ratio: float
+    required_reserve_usd: float
+    investable_capital_usd: float
+    median_terminal: float
+    p10_terminal: float
+    p90_terminal: float
+    prob_depletion: float
+
+
+def project_cash_flows(
+    initial_capital: float,
+    annual_return: float,
+    annual_vol: float,
+    *,
+    monthly_contribution: float = 0.0,
+    monthly_withdrawal: float = 0.0,
+    reserve_ratio: float = 0.10,
+    months: int = 36,
+    paths: int = 1000,
+    seed: int = 42,
+) -> CashFlowPlan:
+    """Simulate monthly portfolio balances with contributions, withdrawals, and cash reserve."""
+    if initial_capital < 0.0 or months < 1 or paths < 1:
+        raise ValueError("Invalid initial_capital, months, or paths")
+    if not (0.0 <= reserve_ratio < 1.0):
+        raise ValueError("reserve_ratio must be in [0, 1)")
+
+    reserve = float(initial_capital * reserve_ratio)
+    investable = float(initial_capital - reserve)
+    mu_m = float(annual_return / 12.0)
+    sigma_m = float(max(annual_vol, 0.0) / np.sqrt(12.0))
+    net_flow = float(monthly_contribution - monthly_withdrawal)
+
+    rng = np.random.default_rng(seed)
+    bal = np.full(paths, float(initial_capital), dtype=float)
+    depleted = np.zeros(paths, dtype=bool)
+    for _ in range(months):
+        ret = rng.normal(mu_m, sigma_m, size=paths)
+        bal = np.maximum(0.0, bal * (1.0 + ret) + net_flow)
+        depleted |= bal <= 0.0
+
+    p10, p50, p90 = (float(np.quantile(bal, q)) for q in (0.10, 0.50, 0.90))
+    return CashFlowPlan(
+        months=months,
+        paths=paths,
+        initial_capital=float(initial_capital),
+        monthly_contribution=float(monthly_contribution),
+        monthly_withdrawal=float(monthly_withdrawal),
+        reserve_ratio=float(reserve_ratio),
+        required_reserve_usd=reserve,
+        investable_capital_usd=investable,
+        median_terminal=p50,
+        p10_terminal=p10,
+        p90_terminal=p90,
+        prob_depletion=float(np.mean(depleted)),
+    )

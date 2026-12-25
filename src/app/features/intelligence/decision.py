@@ -6,7 +6,7 @@ into a single auditable decision record stored in `platform.decisions`.
 """
 
 from collections.abc import Callable, Mapping
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -15,6 +15,8 @@ import sqlalchemy as sa
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection
 
+from app.core import data_quality
+from app.core.data_quality import DataReliabilityReport
 from app.core.tables import breakers, compliance, decisions, trading_state
 from app.features.compliance import verdicts
 from app.features.compliance.standards import StandardName
@@ -67,6 +69,7 @@ class DecisionRequest(BaseModel, frozen=True):
     max_sector: float = Field(default=0.40, gt=0.0, le=1.0)
     horizon_days: int = Field(default=21, ge=1, le=252)
     loss_limit: float | None = Field(default=0.10, gt=0.0, le=1.0)
+    min_data_reliability: float = Field(default=70.0, ge=0.0, le=100.0)
     as_of: date | None = None
     persist: bool = True
 
@@ -93,6 +96,7 @@ class TradeDecision(BaseModel, frozen=True):
     authorized: bool
     explanation: str
     evidence_refs: list[str]
+    data_reliability: DataReliabilityReport | None = None
 
 
 def shariah_status(
@@ -165,6 +169,18 @@ def evaluate_decision(
         raise ValueError(f"No close series available for {instrument}")
 
     decision_date = request.as_of or date.today()
+    inst_closes = upper_closes[instrument].dropna()
+    if not inst_closes.empty:
+        last_ts = pd.Timestamp(inst_closes.index[-1])
+        eval_now = datetime.combine(last_ts.date(), time(23, 59), tzinfo=UTC)
+    else:
+        eval_now = datetime.combine(decision_date, time(23, 59), tzinfo=UTC)
+    reliability = data_quality.reliability_score(
+        upper_closes[instrument],
+        instrument,
+        eval_now,
+        min_score=request.min_data_reliability,
+    )
     regime = regime_engine.detect_regime(upper_closes[instrument])
     asset_returns = upper_closes.pct_change().dropna(how="all")
 
@@ -215,6 +231,12 @@ def evaluate_decision(
         reasons.append(f"Active circuit breakers: {', '.join(active_breaker_names)}")
     if impact.gross_after > 1.0 + 1e-9:
         breaches.append(f"Gross exposure {impact.gross_after:.2%} exceeds 100% cash-only cap")
+    if not reliability.tradable:
+        breaches.append(
+            f"Data reliability {reliability.score:.1f} below threshold "
+            f"{request.min_data_reliability:.1f}: "
+            f"{'; '.join(reliability.reasons) or 'unreliable series'}"
+        )
     for name, w in impact.single_name_breaches.items():
         breaches.append(f"Single-name breach: {name} at {w:.2%} > {request.max_single_name:.2%}")
     for sec, w in impact.sector_breaches.items():
@@ -296,6 +318,7 @@ def evaluate_decision(
         authorized=(action == "authorize"),
         explanation=" ".join(explanation_parts),
         evidence_refs=evidence_refs,
+        data_reliability=reliability,
     )
     if request.persist:
         record_decision(connection, decision)

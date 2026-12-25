@@ -9,6 +9,7 @@ import exchange_calendars as xc
 import numpy as np
 import pandas as pd
 import sqlalchemy as sa
+from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection
 
@@ -219,3 +220,101 @@ def store_bars(
                 index_elements=[daily_bars.c.symbol, daily_bars.c.session], set_=values
             )
         )
+
+
+class DataReliabilityReport(BaseModel, frozen=True):
+    """Instrument-level data reliability score (0-100) gating strategy eligibility."""
+
+    symbol: str
+    timeframe: str
+    score: float
+    tradable: bool
+    observations: int
+    duplicate_timestamps: int
+    missing_sessions: int
+    stale_sessions: int
+    anomalies: int
+    cross_source_mismatches: int
+    reasons: list[str]
+
+
+def reliability_score(
+    closes: pd.Series,
+    symbol: str,
+    now: datetime,
+    *,
+    reference: pd.Series | None = None,
+    timeframe: str = "1D",
+    min_score: float = 70.0,
+) -> DataReliabilityReport:
+    """Score market-data reliability from 0-100 and report whether trading is permitted."""
+    clean = closes.dropna().astype(float)
+    observations = len(clean)
+    if observations == 0:
+        return DataReliabilityReport(
+            symbol=symbol.upper(),
+            timeframe=timeframe,
+            score=0.0,
+            tradable=False,
+            observations=0,
+            duplicate_timestamps=0,
+            missing_sessions=0,
+            stale_sessions=0,
+            anomalies=0,
+            cross_source_mismatches=0,
+            reasons=["No valid price observations available"],
+        )
+
+    norm_idx = pd.DatetimeIndex(clean.index).tz_localize(None).normalize()
+    dup_count = int(norm_idx.duplicated().sum())
+    deduped = clean.copy()
+    deduped.index = norm_idx
+    if dup_count > 0:
+        deduped = deduped[~deduped.index.duplicated(keep="last")]
+    deduped = deduped.sort_index()
+
+    _flags, findings = validate(deduped, symbol, now, reference)
+    missing_n = sum(1 for f in findings if f.flag == GAP)
+    stale_n = sum(1 for f in findings if f.flag == STALE)
+    anomaly_n = sum(1 for f in findings if f.flag == ANOMALOUS)
+    cross_n = sum(1 for f in findings if f.flag == CROSS_SOURCE)
+
+    score = 100.0
+    reasons: list[str] = []
+    if observations < 20:
+        score -= 40.0
+        reasons.append(f"Only {observations} observations (< 20 minimum)")
+    if dup_count > 0:
+        score -= 10.0
+        reasons.append(f"{dup_count} duplicate timestamp(s) detected")
+    if stale_n > 0:
+        score -= 25.0
+        reasons.append("Latest market bar is stale")
+    if missing_n > 0:
+        penalty = min(30.0, 5.0 * missing_n)
+        score -= penalty
+        reasons.append(f"{missing_n} missing session(s) (-{penalty:.0f})")
+    if anomaly_n > 0:
+        penalty = min(45.0, 15.0 * anomaly_n)
+        score -= penalty
+        reasons.append(f"{anomaly_n} price anomaly/spike event(s) (-{penalty:.0f})")
+    if cross_n > 0:
+        penalty = min(30.0, 10.0 * cross_n)
+        score -= penalty
+        reasons.append(f"{cross_n} cross-source mismatch(es) (-{penalty:.0f})")
+
+    final_score = float(np.clip(score, 0.0, 100.0))
+    tradable = (final_score >= min_score) and (stale_n == 0) and (observations >= 20)
+    return DataReliabilityReport(
+        symbol=symbol.upper(),
+        timeframe=timeframe,
+        score=final_score,
+        tradable=tradable,
+        observations=observations,
+        duplicate_timestamps=dup_count,
+        missing_sessions=missing_n,
+        stale_sessions=stale_n,
+        anomalies=anomaly_n,
+        cross_source_mismatches=cross_n,
+        reasons=reasons,
+    )

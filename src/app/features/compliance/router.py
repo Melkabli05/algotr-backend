@@ -7,14 +7,19 @@ from app.core.broker import Trading
 from app.core.compliance import Screening, ShariahScreen
 from app.core.database import transaction
 from app.core.types import Symbol
-from app.features.compliance import service
+from app.features.compliance import service, standards
 from app.features.compliance.service import (
     EvaluateRequest,
     HeldImpact,
     HeldScreening,
     VerdictRecord,
 )
-from app.features.compliance.standards import ShariahVerdict, StandardName
+from app.features.compliance.standards import (
+    FundamentalsSnapshot,
+    MethodologyComparison,
+    ShariahVerdict,
+    StandardName,
+)
 
 router = APIRouter(prefix="/compliance", tags=["compliance"])
 
@@ -75,3 +80,9 @@ def read_impact(
     """Assess held positions against their bi-temporal Shariah verdicts and required actions."""
     with transaction() as connection:
         return service.portfolio_impact(connection, trading, standard=standard, as_of=as_of)
+
+
+@router.post("/compare")
+def compare_methodologies(snapshot: FundamentalsSnapshot) -> MethodologyComparison:
+    """Compare a fundamentals snapshot across AAOIFI 21, DJIM, S&P Shariah, and MSCI Islamic."""
+    return standards.compare_standards(snapshot)

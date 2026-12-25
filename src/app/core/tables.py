@@ -623,3 +623,23 @@ decisions = sa.Table(
     sa.CheckConstraint(f"action in {DECISION_ACTIONS}", name="decision_action"),
     schema=PLATFORM,
 )
+
+strategy_graveyard = sa.Table(
+    "strategy_graveyard",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column(
+        "recorded_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.Column("strategy_name", sa.String(64), nullable=False),
+    sa.Column("spec_hash", sa.String(64), nullable=False),
+    sa.Column("hypothesis", sa.Text, nullable=False),
+    sa.Column("spec", JSONB, nullable=False),
+    sa.Column("metrics", JSONB, nullable=False),
+    sa.Column("failure_reasons", JSONB, nullable=False),
+    sa.Column("regime_context", sa.String(32), nullable=False, server_default="unknown"),
+    sa.Column("retired_from", sa.String(16), nullable=False, server_default="research"),
+    sa.Index("strategy_graveyard_name_idx", "strategy_name"),
+    sa.Index("strategy_graveyard_hash_idx", "spec_hash"),
+    schema=PLATFORM,
+)

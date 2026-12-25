@@ -245,3 +245,36 @@ def per_share_purification(
     if shares_held <= 0 or impure_income_per_share <= 0:
         return Decimal(0)
     return shares_held * impure_income_per_share
+
+
+class MethodologyComparison(BaseModel, frozen=True):
+    """Side-by-side comparison across all four recognized Shariah screening standards."""
+
+    symbol: str
+    as_of: date
+    verdicts: dict[StandardName, ShariahVerdict]
+    unanimous_allowed: bool
+    disagreements: list[str]
+
+
+def compare_standards(snapshot: FundamentalsSnapshot) -> MethodologyComparison:
+    """Evaluate `snapshot` across AAOIFI 21, DJIM, S&P Shariah, and MSCI Islamic rulebooks."""
+    results: dict[StandardName, ShariahVerdict] = {
+        std: evaluate(snapshot, std) for std in RULEBOOKS
+    }
+    allowed_set = {v.allowed for v in results.values()}
+    unanimous_allowed = len(allowed_set) == 1 and next(iter(allowed_set))
+    disagreements: list[str] = []
+    if len(allowed_set) > 1:
+        passed = sorted(std for std, v in results.items() if v.allowed)
+        failed = sorted(std for std, v in results.items() if not v.allowed)
+        disagreements.append(
+            f"Standards disagree: passed={', '.join(passed)}; failed={', '.join(failed)}"
+        )
+    return MethodologyComparison(
+        symbol=snapshot.symbol.upper(),
+        as_of=snapshot.as_of,
+        verdicts=results,
+        unanimous_allowed=unanimous_allowed,
+        disagreements=disagreements,
+    )

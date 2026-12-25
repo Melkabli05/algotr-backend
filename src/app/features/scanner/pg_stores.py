@@ -1,5 +1,6 @@
 """PostgreSQL stores replacing local `filings.sqlite` and `news.sqlite`."""
 
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from typing import Any
@@ -8,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Engine
 
-from app.core.tables import news_article_symbols, news_articles, sec_filings
+from app.core.tables import news_article_symbols, news_articles, sec_filings, sec_filings_checked
 from app.features.scanner.filings import Filing
 from app.features.scanner.headlines import Event
 
@@ -145,3 +146,75 @@ class PostgresNewsStore:
                 .order_by(news_articles.c.created.desc())
             ).mappings()
             return [dict(row) for row in rows]
+
+
+class PostgresEdgarStore:
+    """Drop-in PostgreSQL replacement for SQLite `FilingStore` implementing `FilingRepository`."""
+
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
+    def add(self, symbol: str, filings: Iterable[Filing], now: datetime) -> None:
+        ticker = symbol.upper()
+        rows = [
+            {
+                "accession": item.accession,
+                "symbol": item.symbol.upper(),
+                "form": item.form,
+                "items": list(item.items),
+                "filed": item.filed,
+            }
+            for item in filings
+        ]
+        with self.engine.begin() as connection:
+            if rows:
+                statement = insert(sec_filings).values(rows)
+                connection.execute(
+                    statement.on_conflict_do_update(
+                        index_elements=[sec_filings.c.accession],
+                        set_={
+                            "symbol": statement.excluded.symbol,
+                            "form": statement.excluded.form,
+                            "items": statement.excluded["items"],
+                            "filed": statement.excluded.filed,
+                        },
+                    )
+                )
+            checked_stmt = insert(sec_filings_checked).values(symbol=ticker, checked_at=now)
+            connection.execute(
+                checked_stmt.on_conflict_do_update(
+                    index_elements=[sec_filings_checked.c.symbol],
+                    set_={"checked_at": now},
+                )
+            )
+
+    def checked(self) -> dict[str, datetime]:
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                sa.select(sec_filings_checked.c.symbol, sec_filings_checked.c.checked_at)
+            ).all()
+            return {str(row[0]): row[1] for row in rows}
+
+    def of(self, symbols: Sequence[str], since: date) -> dict[str, list[Filing]]:
+        found: dict[str, list[Filing]] = defaultdict(list)
+        names = [symbol.upper() for symbol in symbols]
+        if not names:
+            return found
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                sa.select(sec_filings)
+                .where(sec_filings.c.symbol.in_(names), sec_filings.c.filed >= since)
+                .order_by(sec_filings.c.filed.desc())
+            ).mappings()
+            for row in rows:
+                sym = str(row["symbol"])
+                found[sym].append(
+                    Filing(
+                        symbol=sym,
+                        accession=str(row["accession"]),
+                        form=str(row["form"]),
+                        items=list(row["items"]),
+                        filed=row["filed"],
+                    )
+                )
+        return found

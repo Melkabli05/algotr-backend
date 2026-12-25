@@ -1,5 +1,6 @@
 import math
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -103,3 +104,118 @@ def replay(
         pd.DataFrame(chosen, index=list(agents)).T,
         dict(zip(agents, latest, strict=True)),
     )
+
+
+def bayesian_model_averaging(
+    strategy_returns: pd.DataFrame,
+    *,
+    prior_precision: float = 1.0,
+    floor: float = 0.0,
+    temperature: float = 1.0,
+    periods_per_year: int = 252,
+) -> dict[str, float]:
+    """Posterior-shrunk Sharpe softmax allocation across strategy return columns."""
+    cols = [str(c) for c in strategy_returns.columns]
+    k = len(cols)
+    if k == 0:
+        return {}
+    if k == 1:
+        return {cols[0]: 1.0}
+
+    shrunk: list[float] = []
+    for name in cols:
+        series = strategy_returns[name].dropna().astype(float)
+        n = len(series)
+        std = float(series.std(ddof=1)) if n >= 2 else 0.0
+        if n < 2 or std <= 1e-12:
+            shrunk.append(0.0)
+            continue
+        ann_sharpe = float(series.mean() / std * math.sqrt(periods_per_year))
+        weight_data = n / (n + max(float(prior_precision), 0.0) * float(periods_per_year))
+        shrunk.append(weight_data * ann_sharpe if math.isfinite(ann_sharpe) else 0.0)
+
+    arr = np.asarray(shrunk, dtype=float)
+    temp = max(float(temperature), 1e-6)
+    shifted = np.exp((arr - float(np.max(arr))) / temp)
+    probs = shifted / float(shifted.sum())
+    eff_floor = min(max(float(floor), 0.0), 1.0 / k)
+    blended = eff_floor + (1.0 - k * eff_floor) * probs
+    return {name: float(w) for name, w in zip(cols, blended, strict=True)}
+
+
+def thompson_allocate(
+    rewards: Sequence[Sequence[float]],
+    *,
+    floor: float = FLOOR,
+    seed: int = 42,
+    samples: int = 512,
+) -> list[float]:
+    """Beta-Bernoulli Thompson Sampling allocation across arms with rewards in `[0, 1]`."""
+    k = len(rewards)
+    if k == 0:
+        return []
+    if not all(rewards):
+        return [1.0 / k] * k
+
+    alphas = np.array(
+        [1.0 + float(np.sum(np.clip(np.asarray(arm, dtype=float), 0.0, 1.0))) for arm in rewards],
+        dtype=float,
+    )
+    betas = np.array(
+        [
+            1.0 + float(np.sum(1.0 - np.clip(np.asarray(arm, dtype=float), 0.0, 1.0)))
+            for arm in rewards
+        ],
+        dtype=float,
+    )
+    rng = np.random.default_rng(seed)
+    draws = rng.beta(alphas, betas, size=(max(int(samples), 1), k))
+    winners = np.argmax(draws, axis=1)
+    win_probs = np.array([float(np.mean(winners == idx)) for idx in range(k)], dtype=float)
+    eff_floor = min(max(float(floor), 0.0), 1.0 / k)
+    mix = eff_floor + (1.0 - k * eff_floor) * win_probs
+    return [float(x) for x in mix]
+
+
+def regime_aware_select(
+    strategy_returns: pd.DataFrame,
+    regimes: pd.Series,
+    current_regime: str,
+    *,
+    method: Literal["bma", "thompson"] = "bma",
+    floor: float = 0.0,
+    min_regime_obs: int = 20,
+    seed: int = 42,
+) -> tuple[dict[str, float], int]:
+    """Select strategy weights conditioned on `current_regime` via BMA or Thompson Sampling."""
+    cols = [str(c) for c in strategy_returns.columns]
+    if not cols:
+        return {}, 0
+    aligned = strategy_returns.copy()
+    aligned["_regime"] = regimes.reindex(aligned.index).astype(str)
+    matched = aligned[aligned["_regime"] == str(current_regime)].drop(columns=["_regime"])
+    subset = matched if len(matched) >= min_regime_obs else aligned.drop(columns=["_regime"])
+    obs = len(subset)
+    if method == "bma":
+        return bayesian_model_averaging(subset, floor=floor), obs
+
+    arm_rewards: list[list[float]] = []
+    if isinstance(subset.index, pd.DatetimeIndex) and len(subset) >= 2:
+        monthly_list = [
+            (1.0 + block[cols]).prod() - 1.0
+            for _, block in subset.groupby(subset.index.to_period("M"))
+        ]
+        period_df = pd.DataFrame(monthly_list) if len(monthly_list) >= 2 else subset[cols]
+    else:
+        period_df = subset[cols]
+
+    flat = period_df.to_numpy(dtype=float).ravel()
+    finite_flat = flat[np.isfinite(flat)]
+    spread = max(
+        float(np.std(finite_flat)) if finite_flat.size >= MIN_ROUNDS else FIRST_SPREAD, 1e-4
+    )
+    for name in cols:
+        vals = period_df[name].dropna().astype(float).tolist()
+        arm_rewards.append([reward(float(v), spread) for v in vals])
+    weights_list = thompson_allocate(arm_rewards, floor=floor, seed=seed)
+    return {name: float(w) for name, w in zip(cols, weights_list, strict=True)}, obs

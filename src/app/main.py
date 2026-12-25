@@ -70,8 +70,9 @@ from app.features.risk.history import RiskRecorder
 from app.features.risk.router import risk_router
 from app.features.risk.sectors import SectorMap
 from app.features.scanner.crypto import CryptoDesk
-from app.features.scanner.filings import Edgar, FilingStore
+from app.features.scanner.filings import Edgar, FilingRepository, FilingStore
 from app.features.scanner.news import NewsFeed, NewsStore
+from app.features.scanner.pg_stores import PostgresEdgarStore
 from app.features.scanner.router import router as scanner_router
 from app.features.scanner.sentiment import MODEL_DIR as FINBERT_DIR
 from app.features.scanner.sentiment import Scorer, assert_model_license
@@ -214,13 +215,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.exception("The strategy lifecycle could not start; the autopilot keeps its streaks")
     contact = get_settings().sec_contact
     headlines = NewsStore(ROOT / "news.sqlite")
+    filing_store: FilingRepository | None = None
+    if contact:
+        filing_store = (
+            PostgresEdgarStore(db_engine())
+            if settings.state_backend == "postgres"
+            else FilingStore(ROOT / "filings.sqlite")
+        )
     app.state.scanner = Scanner(
         get_trading_client(),
         get_stock_data_client(),
         log=app.state.automation.audit,
         news=NewsFeed(get_news_client(), headlines),
         sentiment=Scorer(headlines),
-        edgar=Edgar(contact, FilingStore(ROOT / "filings.sqlite")) if contact else None,
+        edgar=Edgar(contact, filing_store) if filing_store is not None and contact else None,
         crypto=CryptoDesk(get_crypto_data_client(), get_settings().crypto_coins, ROOT),
     )
     app.state.automation.sleeve = app.state.scanner

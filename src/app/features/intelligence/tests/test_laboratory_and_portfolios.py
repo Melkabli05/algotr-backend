@@ -281,3 +281,23 @@ def test_remaining_ecosystem_and_audit_report_routes(
     monkeypatch.setattr(history, "cached_closes", raise_short)
     cf_err = client.post("/intelligence/counterfactual", json={"horizon_days": 5})
     assert cf_err.status_code == 422
+
+    # 10. Regime-conditioned Bayesian / Thompson strategy selection route.
+    monkeypatch.setattr(history, "cached_closes", lambda s, c, names: prices.closes)
+    bma_resp = client.post(
+        "/intelligence/select-strategies",
+        json={"strategies": ["halal-etf-trend", "halal-multi-trend"], "method": "bma"},
+    )
+    assert bma_resp.status_code == 200
+    assert sum(bma_resp.json()["weights"].values()) == pytest.approx(1.0)
+
+    th_resp = client.post(
+        "/intelligence/select-strategies",
+        json={
+            "strategies": ["halal-etf-trend", "halal-multi-trend"],
+            "method": "thompson",
+            "floor": 0.1,
+        },
+    )
+    assert th_resp.status_code == 200
+    assert sum(th_resp.json()["weights"].values()) == pytest.approx(1.0)

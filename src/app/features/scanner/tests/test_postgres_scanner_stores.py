@@ -59,3 +59,39 @@ def test_postgres_news_store_deduplicates_and_queries_by_symbol(
     assert len(found) == 1
     assert found[0]["id"] == 102
     assert found[0]["tags"] == 2
+
+
+def test_postgres_edgar_store_implements_filing_repository(database: sa.engine.Engine) -> None:
+    from app.features.scanner.filings import Edgar, FilingRepository
+    from app.features.scanner.pg_stores import PostgresEdgarStore
+
+    store = PostgresEdgarStore(database)
+    repo: FilingRepository = store
+    now = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
+    repo.add(
+        "aapl",
+        [
+            Filing(
+                symbol="AAPL",
+                accession="0001-26-900001",
+                form="8-K",
+                items=["2.02"],
+                filed=date(2026, 6, 20),
+            )
+        ],
+        now,
+    )
+    checked = repo.checked()
+    assert checked["AAPL"] == now
+
+    grouped = repo.of(["AAPL", "MSFT"], since=date(2026, 6, 1))
+    assert len(grouped["AAPL"]) == 1
+    assert grouped["AAPL"][0].accession == "0001-26-900001"
+    assert grouped["MSFT"] == []
+
+    # Verify Edgar accepts PostgresEdgarStore directly.
+    import httpx
+
+    edgar = Edgar("test@example.com", repo, http=httpx.Client())
+    edgar.http.close()
+    assert edgar.store is repo

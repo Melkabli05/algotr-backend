@@ -575,6 +575,14 @@ sec_filings = sa.Table(
     schema=PLATFORM,
 )
 
+sec_filings_checked = sa.Table(
+    "sec_filings_checked",
+    metadata,
+    sa.Column("symbol", sa.String(32), primary_key=True),
+    sa.Column("checked_at", sa.DateTime(timezone=True), nullable=False),
+    schema=PLATFORM,
+)
+
 news_articles = sa.Table(
     "news_articles",
     metadata,

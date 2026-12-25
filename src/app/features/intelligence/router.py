@@ -1,6 +1,7 @@
 """Read-only and decision-evaluation API routes for the Algotr Intelligence Core."""
 
 from datetime import date
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -39,7 +40,7 @@ from app.features.intelligence.replay import ReplayManifest
 from app.features.intelligence.roles import RoleDispatchRequest, RoleDispatchResult
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
 from app.features.risk.sectors import SectorMap
-from app.features.systematic import backtest
+from app.features.systematic import backtest, ensemble
 from app.features.systematic.catalog import STRATEGIES
 from app.features.systematic.schemas import StrategySpec
 from app.quant import (
@@ -128,6 +129,21 @@ class PortfolioPolicyRequest(BaseModel, frozen=True):
     strategy: str = Field(min_length=1, max_length=64)
     proposed_weight: float = Field(ge=0.0, le=1.0)
     current_gross: float = Field(ge=0.0, le=1.0)
+
+
+class SelectStrategiesRequest(BaseModel, frozen=True):
+    strategies: list[str] = Field(min_length=1)
+    method: Literal["bma", "thompson"] = "bma"
+    benchmark: str = Field(default="SPUS", min_length=1, max_length=32)
+    floor: float = Field(default=0.0, ge=0.0, le=1.0)
+    seed: int = 42
+
+
+class SelectStrategiesResponse(BaseModel, frozen=True):
+    method: Literal["bma", "thompson"]
+    current_regime: str
+    weights: dict[str, float]
+    regime_observations: int
 
 
 class DnaRequest(BaseModel, frozen=True):
@@ -846,3 +862,46 @@ def check_policy_for_portfolio(name: str, request: PortfolioPolicyRequest) -> Po
             proposed_weight=request.proposed_weight,
             current_gross=request.current_gross,
         )
+
+
+@router.post("/select-strategies")
+def select_strategies_by_regime(
+    stocks: StockData,
+    crypto: CryptoData,
+    request: SelectStrategiesRequest,
+) -> SelectStrategiesResponse:
+    """Allocate across strategies conditioned on the current regime via BMA or Thompson."""
+    unknown = [name for name in request.strategies if name not in STRATEGIES]
+    if unknown:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown strategies: {', '.join(sorted(unknown))}"
+        )
+    returns_map: dict[str, pd.Series] = {}
+    try:
+        for name in request.strategies:
+            spec = STRATEGIES[name]
+            prices = history.cached_prices(stocks, crypto, spec.universe)
+            returns_map[name] = backtest.daily_returns(prices.closes, spec, opens=prices.opens)
+        bench_name = request.benchmark.upper()
+        bench_df = history.cached_closes(stocks, crypto, [bench_name])
+        if bench_name not in bench_df.columns:
+            raise ValueError(f"No close series available for benchmark {bench_name}")
+        bench_closes = bench_df[bench_name]
+        regimes = research_factory._causal_regimes(bench_closes)
+        current_regime = str(regimes.iloc[-1]) if not regimes.empty else "ranging"
+        weights, obs = ensemble.regime_aware_select(
+            pd.DataFrame(returns_map),
+            regimes,
+            current_regime,
+            method=request.method,
+            floor=request.floor,
+            seed=request.seed,
+        )
+        return SelectStrategiesResponse(
+            method=request.method,
+            current_regime=current_regime,
+            weights=weights,
+            regime_observations=obs,
+        )
+    except (ValueError, history.NotEnoughHistoryError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

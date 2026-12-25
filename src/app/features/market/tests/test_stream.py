@@ -386,12 +386,23 @@ def test_a_client_asking_to_watch_symbols_is_passed_on_and_released_on_disconnec
     client: TestClient, watchlist: Watchlist
 ) -> None:
     seen: list[list[str]] = []
-    watchlist.apply.append(seen.append)
+    subscribed, released = threading.Event(), threading.Event()
+
+    def observe(symbols: list[str]) -> None:
+        seen.append(symbols)
+        if symbols == ["SPUS", "SOL/USD"]:
+            subscribed.set()
+        if not symbols and subscribed.is_set():
+            released.set()
+
+    watchlist.apply.append(observe)
     with client.websocket_connect("/stream") as websocket:
         websocket.send_json({"action": "watch", "symbols": ["spus", "SPY", "SOL/USD", "no way"]})
         websocket.send_text("not json")
         websocket.send_json({"action": "watch", "symbols": ["SPUS", "SOL/USD"]})
         websocket.send_json({"nothing": True})
+        assert subscribed.wait(timeout=5)
+    assert released.wait(timeout=5)
     assert ["SPUS", "SOL/USD"] in seen
     assert seen[-1] == []
 

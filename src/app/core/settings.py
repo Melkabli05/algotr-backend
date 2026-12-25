@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     api_auth_token: str | None = None
     allow_ws_query_token: bool = False
     legacy_order_desks: bool = False
+    event_transport: Literal["postgres", "redis_streams"] = "postgres"
     sec_contact: str | None = None
     smtp_host: str | None = None
     smtp_port: int = 587

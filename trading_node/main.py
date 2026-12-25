@@ -3,6 +3,7 @@ import os
 import socket
 from typing import cast
 
+import redis
 import truststore
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
@@ -65,7 +66,12 @@ def main() -> None:
         raise SystemExit(2) from exc
     metrics.serve(settings.node_metrics_port)
     name = f"{socket.gethostname()}-{os.getpid()}"
-    writer = StateWriter(engine())
+    redis_client = (
+        redis.Redis.from_url(settings.redis_url, socket_timeout=2)
+        if settings.event_transport == "redis_streams"
+        else None
+    )
+    writer = StateWriter(engine(), redis_client=redis_client)
     writer.start()
     writer.status(
         "node",

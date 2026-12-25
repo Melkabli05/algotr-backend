@@ -12,7 +12,8 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from app import watch
 from app.activity import router as activity_router
 from app.bridge import node_state
-from app.bridge.fanout import MARKET, WATCH, PostgresFanout, announce
+from app.bridge.fanout import EVENTS, MARKET, WATCH, PostgresFanout, announce
+from app.bridge.streams import RedisStreamFanout
 from app.core.auth import install_bearer_auth
 from app.core.broker import (
     get_crypto_data_client,
@@ -42,6 +43,7 @@ from app.features.data_quality.router import router as data_quality_router
 from app.features.data_quality.service import DataQualityJob, eodhd_reference
 from app.features.drift.monitor import DriftMonitor, Rules
 from app.features.drift.router import router as drift_router
+from app.features.intelligence.router import router as intelligence_router
 from app.features.ledger.router import router as ledger_router
 from app.features.ledger.service import Ledger
 from app.features.lifecycle.router import router as lifecycle_router
@@ -266,8 +268,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.breakers.start()
     if settings_now.pagerduty_routing_key:
         app.state.alerts.pager = pager(settings_now.pagerduty_routing_key)
+    event_listen = (
+        RedisStreamFanout(settings_now.redis_url, EVENTS).listen
+        if settings_now.event_transport == "redis_streams"
+        else PostgresFanout(settings_now.database_url).listen
+    )
     app.state.node_alerts = NodeEventAlerts(
-        PostgresFanout(settings_now.database_url).listen,
+        event_listen,
         app.state.alerts.raise_alert,
         app.state.hub.last_price,
     )
@@ -368,6 +375,7 @@ for router in (
     market_router,
     book_router,
     drift_router,
+    intelligence_router,
     lifecycle_router,
     strategies_router,
     breakers_router,

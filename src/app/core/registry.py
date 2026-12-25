@@ -149,6 +149,15 @@ def note(connection: Connection, model_id: str, reason: str) -> None:
     )
 
 
+def lock_model(connection: Connection, name: str) -> None:
+    """Serialize a name's promotions and rollbacks, including the automated desk."""
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            sa.text("select pg_advisory_xact_lock(hashtext(:name))"),
+            {"name": f"agent-promotion:{name}"},
+        )
+
+
 def promote(
     connection: Connection,
     model_id: str,
@@ -161,6 +170,8 @@ def promote(
 
     A candidate must have passed every gate recorded for it, unless it was production before.
     """
+    found = get(connection, model_id)
+    lock_model(connection, found.name)
     found = get(connection, model_id)
     if require_gates and not found.passed and found.promoted_at is None:
         failed = [gate["name"] for gate in found.gates if not gate.get("passed")]
@@ -179,6 +190,7 @@ def rollback(
 ) -> RegisteredModel:
     """Put the model that was production before back, and mark the current one rolled back:
     two database writes, picked up by the next restart or reload."""
+    lock_model(connection, name)
     current = production(connection, name)
     if current is None:
         raise LookupError(f"{name} has no production model")

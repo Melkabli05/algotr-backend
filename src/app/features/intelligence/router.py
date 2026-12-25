@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 from typing import Literal
+from uuid import UUID
 
 import empyrical
 import numpy as np
@@ -41,7 +42,7 @@ from app.features.intelligence.replay import ReplayManifest
 from app.features.intelligence.roles import RoleDispatchRequest, RoleDispatchResult
 from app.features.intelligence.service import AllocateRequest, EvidenceDossier, StressRequest
 from app.features.risk.sectors import SectorMap
-from app.features.systematic import backtest, ensemble, signals
+from app.features.systematic import backtest, ensemble, execution_trace, signals
 from app.features.systematic.catalog import STRATEGIES, backfill_trials, record_trial
 from app.features.systematic.schemas import StrategySpec
 from app.quant import (
@@ -366,6 +367,16 @@ def evaluate_trade_decision(
             return decision_service.evaluate_decision(connection, request, closes)
     except (ValueError, history.NotEnoughHistoryError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/decisions/{decision_id}/trace")
+def read_decision_trace(decision_id: UUID) -> execution_trace.DecisionExecutionTrace:
+    """Only explicitly linked order commands, not symbol or time matches."""
+    with transaction() as connection:
+        found = execution_trace.decision_trace(connection, decision_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="No such persisted decision")
+    return found
 
 
 @router.get("/decisions")

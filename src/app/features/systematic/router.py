@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
+from uuid import UUID
 
 import pandas as pd
 import sqlalchemy as sa
@@ -20,6 +21,7 @@ from app.features.systematic import (
     challengers,
     events,
     execution,
+    execution_trace,
     explanations,
     finrl_lab,
     lab,
@@ -117,15 +119,115 @@ def read_ai_benchmarks(automation: Scheduler) -> list[challengers.BenchmarkGroup
     return challengers.comparisons(automation.audit)
 
 
-@router.get("/readiness")
-def read_readiness(automation: Scheduler) -> readiness.Readiness:
-    from app.features.portfolio.service import get_account
+@router.get("/execution-trace")
+def read_execution_trace(
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    batch: UUID | None = None,
+) -> list[execution_trace.ArbitrationTrace]:
+    """Persisted arbitration, command events, linked orders and fills (including children)."""
+    with transaction() as connection:
+        return execution_trace.recent(connection, limit, batch)
 
+
+@router.get("/readiness")
+def read_readiness(automation: Scheduler, request: Request) -> readiness.Readiness:
+    from app.features.portfolio.service import get_account, list_positions
+
+    now = datetime.now(UTC)
+    status = automation.status()
+    extra = []
+    symbols = {
+        symbol
+        for name in status.config.strategies
+        if name in STRATEGIES
+        for symbol in STRATEGIES[name].universe
+    }
+    blocked = None
     try:
-        blocked = get_account(automation.trading, automation.settings.alpaca_paper).trading_blocked
+        account = get_account(automation.trading, automation.settings.alpaca_paper)
+        blocked = account.trading_blocked
+        positions = list_positions(automation.trading)
+        symbols.update(position.symbol for position in positions)
+        violation = account.cash < 0 or any(
+            position.qty < 0 or position.side.lower() == "short" for position in positions
+        )
+        extra.append(
+            readiness.check(
+                "Cash and long-only account",
+                "blocked" if violation or not account.paper else "clear",
+                "Negative cash, short position or non-paper account"
+                if violation or not account.paper
+                else "Reported cash nonnegative; no short position",
+            )
+        )
     except Exception:
-        blocked = None
-    return readiness.assess(automation.status(), blocked)
+        extra.append(
+            readiness.check(
+                "Cash and long-only account", "unknown", "Broker account or holdings unavailable"
+            )
+        )
+    try:
+        with transaction() as connection:
+            extra.extend(readiness.database_checks(connection, symbols, now))
+    except Exception:
+        extra.append(
+            readiness.check(
+                "Persistent operational evidence", "unknown", "Database checks unavailable"
+            )
+        )
+    desk = getattr(request.app.state, "agents", None)
+    if desk is None or not desk.enabled:
+        extra.append(
+            readiness.check("AI ensemble gate", "unknown", "AI desk not enabled or unavailable")
+        )
+    else:
+        try:
+            admitted = desk.ensemble_eligible()
+            extra.append(
+                readiness.check(
+                    "AI ensemble gate",
+                    "clear" if admitted else "degraded",
+                    "Forward registry and ensemble lab gates passed"
+                    if admitted
+                    else "Forward registry or ensemble lab evidence missing or failed",
+                )
+            )
+        except Exception:
+            extra.append(
+                readiness.check("AI ensemble gate", "unknown", "Eligibility evidence unavailable")
+            )
+    ledger = getattr(request.app.state, "ledger", None)
+    last = ledger.last if ledger is not None else None
+    if (
+        ledger is None
+        or last is None
+        or ledger.error
+        or not (now - timedelta(minutes=10) <= last.checked <= now)
+    ):
+        extra.append(
+            readiness.check("Reconciliation", "unknown", "No fresh successful reconciliation")
+        )
+    else:
+        extra.append(
+            readiness.check(
+                "Reconciliation",
+                "clear" if last.ok else "blocked",
+                "Positions reconciled" if last.ok else "Ledger and broker differ",
+            )
+        )
+    try:
+        verified = automation.audit.verify()
+        extra.append(
+            readiness.check(
+                "Audit chain",
+                "blocked" if not verified.valid else "clear" if verified.entries else "unknown",
+                f"{verified.entries} entries; "
+                f"integrity {'verified' if verified.valid else 'failed'}",
+            )
+        )
+    except Exception:
+        extra.append(readiness.check("Audit chain", "unknown", "Audit verification unavailable"))
+    return readiness.assess(status, blocked, extra, now)
 
 
 @router.get("/overview")

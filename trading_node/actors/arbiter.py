@@ -218,8 +218,12 @@ class PortfolioArbiter(DataActor):
 
     def rebalance(self) -> Arbitration | None:
         with self.engine.begin() as connection:
-            settings = connection.execute(sa.select(autopilot)).one_or_none()
-            targets = [*self.targets.values(), *api_targets(connection)]
+            settings = connection.execute(
+                sa.select(autopilot).with_for_update(read=True)
+            ).one_or_none()
+            api = api_targets(connection)
+            api_names = {target.strategy for target in api}
+            targets = [*self.targets.values(), *api]
             stopped = breakers.stopped(connection)
             paused = breakers.paused(connection)
             now = datetime.now(UTC)
@@ -297,7 +301,12 @@ class PortfolioArbiter(DataActor):
             connection.execute(
                 sa.insert(arbiter_runs).values(
                     equity=equity,
-                    targets=[target_row(t, "node") | {"updated": None} for t in targets],
+                    targets=[
+                        target_row(t, "api" if t.strategy in api_names else "node")
+                        | {"updated": None}
+                        for t in targets
+                    ],
+                    target_batch_id=settings.target_batch_id,
                     weights=result.weights,
                     notes=result.notes,
                     orders=result.orders,

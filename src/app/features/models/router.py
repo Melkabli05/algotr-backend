@@ -69,6 +69,15 @@ def promote_model(log: Trail, model_id: str, body: Promotion) -> RegisteredModel
     was production before."""
     with transaction() as connection:
         try:
+            candidate = registry.get(connection, model_id)
+            if (
+                candidate.model_type == "rl_agent"
+                and candidate.promoted_at is None
+                and not candidate.metrics.get("promotion_evidence")
+            ):
+                raise registry.GateError(
+                    "RL agent promotion requires verified forward shadow evidence"
+                )
             found = registry.promote(connection, model_id, "manual", body.reason)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="No such model") from exc

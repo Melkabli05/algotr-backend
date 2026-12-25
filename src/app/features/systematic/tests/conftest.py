@@ -1,6 +1,6 @@
 from collections.abc import Iterator
-from datetime import datetime
 from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -26,7 +26,7 @@ class FakeLink(PlatformLink):
         self.last_plan: Plan | None = None
         self.sent: list[Plan] = []
 
-    def executed(self, after: datetime) -> list[ExecutedOrder]:
+    def executed(self, batch: UUID) -> list[ExecutedOrder]:
         """The arbiter's part, played straight: the plan's own orders, accepted, once each."""
         plan = self.last_plan
         if plan is None or plan in self.sent:
@@ -47,8 +47,9 @@ class FakeLink(PlatformLink):
         self.configs.append(config)
         self.managed = managed
 
-    def write(self, rows: list[dict[str, Any]]) -> None:
+    def write(self, rows: list[dict[str, Any]]) -> UUID:
         self.written.append(rows)
+        return uuid4()
 
 
 @pytest.fixture(autouse=True)

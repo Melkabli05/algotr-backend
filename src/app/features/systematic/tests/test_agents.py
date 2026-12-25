@@ -705,3 +705,17 @@ def test_the_versions_running_are_registered_with_their_weights_at_start(
     desk.register_current()
     assert {name for name, _, _ in published} == {"ppo", "sac"}
     assert all(version == 1 for _, version, _ in published)
+
+
+def test_registered_ensemble_never_offers_targets_without_current_eligibility(
+    desk: AgentDesk,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.features.systematic.model_registry import AgentRegistry
+
+    desk.run()
+    assert desk.ensemble_target() is not None
+    desk.registry = AgentRegistry()
+    desk.enabled = True
+    monkeypatch.setattr(desk, "ensemble_eligible", lambda: False)
+    assert desk.ensemble_target() is None

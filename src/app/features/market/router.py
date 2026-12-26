@@ -96,4 +96,7 @@ async def stream(
     finally:
         hub.unsubscribe(queue)
         watchlist.drop(websocket)
-        await asyncio.to_thread(watchlist.refresh)
+        # A disconnect can cancel the request scope while its final refresh is in flight.
+        # Release the upstream watch lease even in that case.
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(watchlist.refresh)

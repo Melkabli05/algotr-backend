@@ -402,3 +402,8 @@ def test_assert_model_license_blocks_noncommercial_weights_in_production() -> No
     sentiment.assert_model_license("commercial/fin-encoder", environment="production")
     with pytest.raises(RuntimeError, match="CC BY-NC-SA 4.0"):
         sentiment.assert_model_license("ProsusAI/finbert", environment="production")
+
+
+def test_configured_repo_cannot_bypass_pinned_finbert_license() -> None:
+    with pytest.raises(RuntimeError, match="does not select a different artifact"):
+        sentiment.assert_pinned_finbert_license("commercial/fin-encoder", environment="production")

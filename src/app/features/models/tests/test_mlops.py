@@ -112,9 +112,12 @@ def test_models_are_promoted_and_rolled_back_through_the_api(
         put_model(connection, 3, tmp_path, passed=False)
         registry.promote(connection, "ppo-v1", "gate", "first")
     body = {"reason": "v2 shadowed better"}
+    assert client.post("/models/ppo-v2/promote", json=body).status_code == 422
+    with database.begin() as connection:
+        registry.promote(connection, "ppo-v2", "gate: 30-session shadow", "Verified in test")
     assert client.post("/models/ppo-v2/promote", json=body).json()["promoted_by"] == "manual"
     refused = client.post("/models/ppo-v3/promote", json=body)
-    assert refused.status_code == 422 and "Learned from" in refused.json()["detail"]
+    assert refused.status_code == 422 and "forward shadow" in refused.json()["detail"]
     back = client.post("/models/ppo/rollback", json={"reason": "v2 misbehaves"})
     assert back.json()["model_id"] == "ppo-v1"
     stages = {item["model_id"]: item["deployment_stage"] for item in client.get("/models").json()}

@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from nautilus_trader.backtest import BacktestEngine
 from nautilus_trader.common import LoggerConfig, LogLevel
@@ -67,13 +68,21 @@ def instrument_of(symbol: str) -> Equity | CurrencyPair:
     )
 
 
-def bars_of(instrument: Equity | CurrencyPair, rows: pd.DataFrame) -> list[Bar]:
-    """A day's open and close as a bar stamped at the session's end; the bar's range spans both."""
+def bars_of(
+    instrument: Equity | CurrencyPair, rows: pd.DataFrame, *, legacy: bool = False
+) -> list[Bar]:
+    """Use recorded OHLCV and timestamps; legacy approximations are opt-in diagnostics."""
     bar_type = daily_bar_type(instrument.id)
     found = []
     for row in rows.itertuples():
-        stamp = (pd.Timestamp(row.date, tz="UTC") + SESSION_END).value
-        high, low = max(row.open, row.close), min(row.open, row.close)
+        if legacy:
+            stamp = (pd.Timestamp(row.date, tz="UTC") + SESSION_END).value
+            available = stamp
+            high, low, volume = max(row.open, row.close), min(row.open, row.close), VOLUME
+        else:
+            stamp = row.close_at.value
+            available = row.available_at.value
+            high, low, volume = row.high, row.low, row.volume
         found.append(
             Bar(
                 bar_type=bar_type,
@@ -81,9 +90,9 @@ def bars_of(instrument: Equity | CurrencyPair, rows: pd.DataFrame) -> list[Bar]:
                 high=instrument.make_price(high),
                 low=instrument.make_price(low),
                 close=instrument.make_price(row.close),
-                volume=instrument.make_qty(VOLUME),
+                volume=instrument.make_qty(volume),
                 ts_event=stamp,
-                ts_init=stamp,
+                ts_init=available,
             )
         )
     return found
@@ -95,9 +104,44 @@ def paid(commissions: object) -> float:
     return sum(float(str(item).strip("[]'").split()[0]) for item in items if str(item).strip("[]"))
 
 
-def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
+def validate_prices(prices: pd.DataFrame, *, legacy: bool) -> pd.DataFrame:
+    frame = prices.copy()
+    keys = ["date", "symbol"]
+    columns = ["open", "close"] if legacy else ["open", "close", "high", "low", "volume"]
+    required = keys + columns + ([] if legacy else ["close_at", "available_at"])
+    if frame.empty or not set(required).issubset(frame.columns):
+        raise ValueError("Blocked by data: recorded OHLCV and availability timestamps required")
+    if frame[keys].isna().any().any() or frame.duplicated(keys).any():
+        raise ValueError("Missing or duplicate session/security keys")
+    frame[columns] = frame[columns].apply(pd.to_numeric, errors="raise")
+    if not np.isfinite(frame[columns]).all().all() or (frame[["open", "close"]] <= 0).any().any():
+        raise ValueError("Invalid prices")
+    if not legacy:
+        for col in ("close_at", "available_at"):
+            if not frame[col].astype(str).str.contains(r"(?:Z|[+-]\d\d:\d\d)$").all():
+                raise ValueError(f"{col} requires explicit UTC offsets")
+            frame[col] = pd.to_datetime(frame[col], utc=True, format="mixed")
+        if (
+            (frame["available_at"] < frame["close_at"]).any()
+            or (frame["high"] < frame[["open", "close"]].max(axis=1)).any()
+            or (frame["low"] > frame[["open", "close"]].min(axis=1)).any()
+            or (frame["low"] <= 0).any()
+            or (frame["volume"] < 0).any()
+        ):
+            raise ValueError("Invalid OHLCV or availability")
+        if not frame.groupby("date")["close_at"].nunique().eq(1).all():
+            raise ValueError("This diagnostic requires a synchronized session calendar")
+    return frame
+
+
+def run(
+    prices: pd.DataFrame, window: int, fee_bps: float, *, legacy: bool = False
+) -> dict[str, Any]:
     """The rule's daily account value, its orders and its fees over `prices` (date, symbol,
     open, close)."""
+    if window < 2 or not np.isfinite(fee_bps) or not 0 <= fee_bps <= 1000:
+        raise ValueError("Invalid replay window or fees")
+    prices = validate_prices(prices, legacy=legacy)
     engine = BacktestEngine(
         BacktestEngineConfig(
             trader_id=TraderId("VALIDATOR-001"), logging=LoggerConfig(stdout_level=LogLevel.ERROR)
@@ -107,9 +151,8 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
     engine.add_venue(
         venue=ALPACA_VENUE,
         oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
+        account_type=AccountType.CASH,
         starting_balances=[Money(CASH, USD)],
-        default_leverage=Decimal(1),
         fee_model=MakerTakerFeeModel(maker_rate=fee, taker_rate=fee),
     )
     bar_types: list[BarType] = []
@@ -117,10 +160,10 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
     for symbol, rows in prices.groupby("symbol"):
         instrument = instrument_of(str(symbol))
         engine.add_instrument(instrument)
-        engine.add_data(bars_of(instrument, rows.sort_values("date")))
+        engine.add_data(bars_of(instrument, rows.sort_values("date"), legacy=legacy))
         bar_types.append(daily_bar_type(instrument.id))
         steps[instrument.id] = COIN_SIZE if "/" in str(symbol) else Decimal(1)
-    strategy = TrendRule(bar_types, window, steps)
+    strategy = TrendRule(bar_types, window, steps, fee_rate=fee)
     engine.add_strategy(strategy)
     engine.run()
     fills = engine.generate_order_fills_report()
@@ -133,6 +176,12 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
         "orders": strategy.orders,
         "fills": 0 if fills.empty else len(fills),
         "commissions": commissions,
+        "execution_assumptions": (
+            "legacy open/close only; assumed range and volume"
+            if legacy
+            else "recorded OHLCV; bar-based execution, not calibrated order-book liquidity"
+        ),
+        "trading_eligible": False,
     }
     engine.dispose()
     return result
@@ -141,14 +190,14 @@ def run(prices: pd.DataFrame, window: int, fee_bps: float) -> dict[str, Any]:
 def parity_summary(
     nautilus_equity: list[list[Any]],
     vectorized_returns: pd.Series,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     """Compare NautilusTrader event-driven equity curve returns with vectorized research returns."""
     if len(nautilus_equity) < 2:
         return {
             "days": 0.0,
-            "max_daily_return_diff": 0.0,
-            "mean_abs_daily_diff": 0.0,
-            "cumulative_return_gap": 0.0,
+            "max_daily_return_diff": None,
+            "mean_abs_daily_diff": None,
+            "cumulative_return_gap": None,
         }
     dates = pd.to_datetime([row[0] for row in nautilus_equity])
     values = pd.Series([float(row[1]) for row in nautilus_equity], index=dates, dtype=float)
@@ -164,9 +213,9 @@ def parity_summary(
     if len(aligned) < 2:
         return {
             "days": float(len(aligned)),
-            "max_daily_return_diff": 0.0,
-            "mean_abs_daily_diff": 0.0,
-            "cumulative_return_gap": 0.0,
+            "max_daily_return_diff": None,
+            "mean_abs_daily_diff": None,
+            "cumulative_return_gap": None,
         }
     diff = (aligned["nautilus"] - aligned["vectorized"]).abs()
     cum_nautilus = float((1.0 + aligned["nautilus"]).prod() - 1.0)
@@ -181,12 +230,22 @@ def parity_summary(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prices", type=Path, required=True, help="CSV: date, symbol, open, close")
+    parser.add_argument(
+        "--prices",
+        type=Path,
+        required=True,
+        help="CSV: date, symbol, open, high, low, close, volume, close_at, available_at",
+    )
     parser.add_argument("--window", type=int, required=True)
     parser.add_argument("--fee-bps", type=float, required=True)
     parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument(
+        "--legacy-open-close",
+        action="store_true",
+        help="Opt-in approximate fixture diagnostic; not execution evidence",
+    )
     args = parser.parse_args()
-    found = run(pd.read_csv(args.prices), args.window, args.fee_bps)
+    found = run(pd.read_csv(args.prices), args.window, args.fee_bps, legacy=args.legacy_open_close)
     args.result.write_text(json.dumps(found))
 
 

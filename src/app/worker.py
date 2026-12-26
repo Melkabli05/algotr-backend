@@ -335,7 +335,9 @@ def nightly_sec_quality_backfill() -> int:
             rows = []
             for snapshot in snapshots:
                 available = datetime.combine(
-                    snapshot.latest_filing_date, datetime.max.time(), tzinfo=UTC
+                    max(snapshot.as_of, snapshot.latest_filing_date),
+                    datetime.max.time(),
+                    tzinfo=UTC,
                 )
                 rows.append(
                     {

@@ -63,3 +63,5 @@ Three reinforcement learning agents (PPO, SAC, A2C) that choose portfolio weight
 | `core/drift.py` | the `ReturnSource` and `SizingGuard` protocols that connect them (`main.py` wires them) |
 | `features/systematic/explanations.py` | the SHAP explanations of each decision as audit entries, and reading them back ([xai.md](xai.md)) |
 | algotr-frontend: `src/views/Research.tsx`, `Signals.tsx` | the agents and their judgement (Research), the drift banner and decisions (Signals and XAI) |
+
+See [AI research challengers](ai-challengers.md) for the opt-in supervised, foundation-model, NLP and recurrent policy research lab.

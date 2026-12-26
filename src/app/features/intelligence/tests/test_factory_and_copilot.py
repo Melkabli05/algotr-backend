@@ -222,7 +222,9 @@ def test_research_factory_and_copilot_routes(
         json={"strategy_name": "halal-etf-trend", "benchmark": "SPUS"},
     )
     assert rf.status_code == 200
-    assert rf.json()["verdict"] in {"approved", "rejected"}
+    assert rf.json()["verdict"] == "inconclusive"
+    assert rf.json()["approved"] is False
+    assert rf.json()["pbo"] is None
 
     cp = client.post("/intelligence/copilot/ask", json={"question": "Show system status"})
     assert cp.status_code == 200

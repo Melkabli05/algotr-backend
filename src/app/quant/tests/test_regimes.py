@@ -23,3 +23,19 @@ def test_a_calm_rise_and_a_crash_land_in_different_states() -> None:
     assert labels.iloc[100:390].value_counts().idxmax() != "volatile"
     assert labels.iloc[-30:].value_counts().idxmax() == "volatile"
     assert np.allclose(found.probabilities.sum(axis=1), 1)
+
+
+def test_identical_history_reproduces_probabilities_without_global_rng() -> None:
+    days = pd.bdate_range("2024-01-01", periods=131)
+    closes = pd.Series(101.0 + np.arange(len(days)), index=days)
+    state = np.random.get_state()
+    try:
+        np.random.seed(11)
+        first = fit(closes)
+        np.random.seed(29)
+        second = fit(closes)
+        pd.testing.assert_frame_equal(first.probabilities, second.probabilities)
+        expected = np.random.RandomState(29).random_sample()
+        assert np.random.random_sample() == expected
+    finally:
+        np.random.set_state(state)

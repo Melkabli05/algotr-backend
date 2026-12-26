@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime
 from typing import Any
+from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -66,22 +67,33 @@ class PlatformLink:
                 statement.on_conflict_do_update(index_elements=[autopilot.c.id], set_=values)
             )
 
-    def write(self, rows: list[dict[str, Any]]) -> None:
+    def write(self, rows: list[dict[str, Any]]) -> UUID:
         """Replace every API-sourced target with `rows`; a source left out wants nothing."""
+        batch = uuid4()
         with transaction() as connection:
+            # Serialize replacement against the arbiter reading settings and API targets.
+            changed = connection.execute(
+                sa.update(autopilot)
+                .where(autopilot.c.id == 1)
+                .values(target_batch_id=batch)
+                .returning(autopilot.c.id)
+            ).scalar_one_or_none()
+            if changed is None:
+                raise RuntimeError("Autopilot settings must be published before writing targets")
             connection.execute(
                 sa.delete(strategy_targets).where(strategy_targets.c.source == "api")
             )
             if rows:
                 connection.execute(sa.insert(strategy_targets), rows)
+        return batch
 
-    def executed(self, after: datetime) -> list[ExecutedOrder]:
-        """The orders the node's arbiter sent since `after`, once their command has finished."""
+    def executed(self, batch: UUID) -> list[ExecutedOrder]:
+        """Orders sent for this exact target batch, once the command has finished."""
         with transaction() as connection:
             rows = connection.execute(
                 sa.select(order_commands.c.result)
                 .join(arbiter_runs, arbiter_runs.c.command_id == order_commands.c.id)
-                .where(arbiter_runs.c.time >= after, order_commands.c.status == "done")
+                .where(arbiter_runs.c.target_batch_id == batch, order_commands.c.status == "done")
                 .order_by(arbiter_runs.c.id)
             )
             return [

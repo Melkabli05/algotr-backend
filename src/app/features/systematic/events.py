@@ -30,7 +30,9 @@ class EventCheck(BaseModel):
     """The same rule through two engines over the same days: the gap is what the fast one misses.
 
     The event-driven run trades whole shares out of one account, pays its fee on what it fills,
-    leaves changes inside the 5% band alone and fills each order at the next bar's open.
+    leaves changes inside the 5% band alone. The open/close-only path uses assumed
+    bar range and volume, and buy orders use cash-budgeted IOC price caps.
+    Neither this diagnostic nor a small gap establishes execution parity.
     """
 
     strategy: str
@@ -43,6 +45,8 @@ class EventCheck(BaseModel):
     orders: int
     fills: int
     commissions: float
+    execution_assumptions: str = "legacy open/close diagnostic; assumptions not verified"
+    trading_eligible: bool = False
 
 
 def figures(returns: pd.Series, periods: int) -> Figures:
@@ -61,6 +65,7 @@ def command(prices: Path, result: Path, spec: StrategySpec) -> list[str]:
         "trading_node.validate",
         "--prices",
         str(prices),
+        "--legacy-open-close",
         "--window",
         str(spec.window),
         "--fee-bps",
@@ -121,4 +126,6 @@ def check(spec: StrategySpec, prices: Prices) -> EventCheck:
         orders=int(found["orders"]),
         fills=int(found["fills"]),
         commissions=float(found["commissions"]),
+        execution_assumptions=str(found["execution_assumptions"]),
+        trading_eligible=False,
     )

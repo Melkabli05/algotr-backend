@@ -46,7 +46,7 @@ def test_the_overview_has_everything_the_dashboard_shows(
     automation.configure(AutomationConfig(strategies=["halal-etf-trend"]))
     body = client.get("/systematic/overview").json()
     assert body["status"]["config"]["mode"] == "off"
-    assert [s["active"] for s in body["strategies"]] == [False, False, True, False, False]
+    assert [s["active"] for s in body["strategies"]] == [False, False, True, False, False, False]
     first = body["strategies"][0]["research"]
     assert first["metrics"]["total_return"] > 0
     assert len(first["checks"]) == 5
@@ -187,6 +187,7 @@ def test_running_the_lab_returns_every_family_and_is_remembered(
         "btc-trend-200",
         "halal-etf-trend",
         "halal-multi-trend",
+        "multi-asset-etf-trend-research",
         "halal-etf-rotation",
     }
     first = result["families"][0]
@@ -305,7 +306,10 @@ def test_a_trend_rule_is_checked_by_the_event_driven_engine_and_logged(
     main_app.state.automation = automation
     body = client.post("/systematic/validate/halal-etf-trend").json()
     assert body["strategy"] == "halal-etf-trend"
-    assert body["orders"] > 0 and abs(body["cagr_gap"]) < 0.05
+    assert body["orders"] > 0
+    assert body["trading_eligible"] is False
+    assert "assumed range and volume" in body["execution_assumptions"]
+    assert body["cagr_gap"] == pytest.approx(body["event"]["cagr"] - body["vector"]["cagr"])
     assert [e.kind for e in automation.audit.entries()][-1] == "event-check"
     refused = client.post("/systematic/validate/halal-etf-rotation")
     assert refused.status_code == 422

@@ -240,7 +240,12 @@ def seed(connection: Connection, templates: Mapping[str, StrategySpec] = TEMPLAT
     for row in rows:
         legacy_title = LEGACY_DISPLAY_TITLES.get(row.name)
         template = templates.get(row.name)
-        if template is None or legacy_title is None or row.spec.get("title") != legacy_title:
+        if (
+            template is None
+            or legacy_title is None
+            or row.spec.get("title") != legacy_title
+            or template.title == legacy_title
+        ):
             continue
         current = StrategySpec.model_validate(row.spec)
         renamed = current.model_copy(update={"title": template.title})

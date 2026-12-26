@@ -329,13 +329,15 @@ class AgentDesk:
         except Exception:
             logger.exception("Could not register %s in the model registry", model.algorithm)
 
-    def _promote(self, model: Model, by: str, reason: str) -> None:
+    def _promote(self, model: Model, by: str, reason: str) -> bool:
         if self.registry is None:
-            return
+            return True
         try:
             self.registry.promote(model, by, reason)
         except Exception:
             logger.exception("Could not promote %s v%d", model.algorithm, model.version)
+            return False
+        return True
 
     def _reject(self, model: Model, reason: str) -> None:
         if self.log is not None:
@@ -379,15 +381,33 @@ class AgentDesk:
         champion = self.state.shadow.get(algorithm)
         if challenger is None or champion is None:
             return None
-        mine, theirs, days = head_to_head(challenger.shadow, champion)
+        if self.registry is not None:
+            from app.features.systematic.model_registry import forward_comparison
+
+            mine, theirs, days = forward_comparison(challenger.model, challenger.shadow, champion)
+        else:
+            mine, theirs, days = head_to_head(challenger.shadow, champion)
         if days < CHALLENGE_DAYS:
             return None
         verdict = f"Sharpe {mine:.2f} against the champion's {theirs:.2f} over {days} sessions"
         same_features = self._features_match(challenger.model)
-        won = mine >= theirs and same_features
+        if same_features is None:
+            return None
+        won = mine > max(theirs, 0.0) and same_features
+        if won and self.registry is not None:
+            # The registry must persist the same forward evidence before the desk switches.
+            try:
+                previous = self.state.models[algorithm]
+                self.registry.promote_challenger(
+                    challenger.model, previous, challenger.shadow, champion, feature_version()
+                )
+            except Exception:
+                logger.exception("Could not confirm challenger promotion for %s", algorithm)
+                return None
         if won:
             self.state.models[algorithm] = challenger.model
-            self._promote(challenger.model, "gate: 30-session shadow", verdict)
+            if challenger.shadow.target is not None:
+                champion.target = challenger.shadow.target
         else:
             why = verdict if same_features else "its features changed since it was trained"
             self._reject(challenger.model, f"Lost to the champion: {why}")
@@ -406,15 +426,15 @@ class AgentDesk:
         self._save()
         return won
 
-    def _features_match(self, model: Model) -> bool:
+    def _features_match(self, model: Model) -> bool | None:
         if self.registry is None:
             return True
         try:
             expected = self.registry.feature_version(model)
         except Exception:
             logger.exception("Could not read what %s v%d expects", model.algorithm, model.version)
-            return False
-        return expected in (None, feature_version())
+            return None
+        return None if expected is None else expected == feature_version()
 
     def _ask(self, task: str, params: dict[str, Any], data: pd.DataFrame) -> dict[str, Any]:
         outcome = self.job(task, params, {"data": data}, timeout=TIMEOUT)
@@ -476,12 +496,15 @@ class AgentDesk:
             failed = ", ".join(gate["name"] for gate in gates if not gate["passed"])
             self._reject(model, f"Failed admission: {failed}")
         elif broken or previous is None or champion is None or not champion.dates:
-            self.state.models[algorithm] = model
             reason = "The champion's weights are gone" if broken else "No champion to challenge"
-            self._promote(
+            # Never silently replace an existing registered champion without forward evidence.
+            if broken and self.registry is not None:
+                self._reject(model, "Missing champion artifacts; explicit recovery required")
+            elif self._promote(
                 model, "gate: first version" if not broken else "gate: replacement", reason
-            )
-            self.state.shadow.setdefault(algorithm, Shadow(assets=found["assets"]))
+            ):
+                self.state.models[algorithm] = model
+                self.state.shadow.setdefault(algorithm, Shadow(assets=found["assets"]))
         else:
             self.state.challengers[algorithm] = Challenger(
                 model=model,
@@ -568,7 +591,13 @@ class AgentDesk:
             shadow
             and shadow.backfilled
             and shadow.since == latest
-            and (challenger is None or challenger.shadow.since == latest)
+            and (
+                challenger is None
+                or (
+                    challenger.shadow.since == latest
+                    and head_to_head(challenger.shadow, shadow)[2] < CHALLENGE_DAYS
+                )
+            )
             and not self.due(algorithm)
             and not self.owes(algorithm)
         )
@@ -656,6 +685,8 @@ class AgentDesk:
                     retrained = self.due(algorithm)
                     if retrained:
                         self.train(algorithm, data)
+                    if algorithm not in self.state.models:
+                        continue
                     behind = self.state.shadow[algorithm].since != latest
                     if retrained or behind or self.unqueued(algorithm):
                         self.advance(algorithm, data)
@@ -714,10 +745,27 @@ class AgentDesk:
         found = None if self.log is None else agent_lab.latest(self.log)
         if found is None:
             return False
+        if self.registry is not None:
+            try:
+                if not all(
+                    name in self.state.models
+                    and self.registry.eligible(
+                        name, self.state.models[name].version, feature_version()
+                    )
+                    for name in ALGORITHMS
+                ):
+                    return False
+            except Exception:
+                logger.exception("Cannot verify registered forward model evidence")
+                return False
         return any(g.name == ENSEMBLE_GROUP and g.verdict.eligible for g in found.groups)
 
     def ensemble_target(self) -> dict[str, float] | None:
         """Each agent's target for tomorrow, mixed by the ensemble's weights; cash is the rest."""
+        # A previously admitted ensemble may be inside the strategy exit hysteresis window.
+        # Missing or invalid model evidence must take effect immediately, not after that window.
+        if self.registry is not None and (not self.enabled or not self.ensemble_eligible()):
+            return None
         blend = self._blend()
         if blend is None:
             return None

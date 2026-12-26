@@ -356,9 +356,10 @@ def test_overview_has_every_strategy_with_research_the_plan_and_the_status(
         "crypto-donchian",
         "halal-etf-trend",
         "halal-multi-trend",
+        "multi-asset-etf-trend-research",
         "halal-etf-rotation",
     ]
-    assert [s.active for s in overview.strategies] == [True, False, False, False, False]
+    assert [s.active for s in overview.strategies] == [True, False, False, False, False, False]
     assert all(s.research and len(s.research.checks) == 5 for s in overview.strategies)
     assert overview.plan is not None and overview.plan.allocation == 0.2
     assert overview.equity == 100_000
@@ -406,7 +407,7 @@ def test_overview_explains_why_there_is_no_plan_when_trading_is_blocked(
     assert overview.plan is None
     assert "blocked" in (overview.plan_error or "")
     assert overview.equity is None
-    assert len(overview.strategies) == 5
+    assert len(overview.strategies) == len(STRATEGIES)
 
 
 def test_a_run_is_missed_when_none_happened_today_after_the_run_time(tmp_path: Path) -> None:
@@ -714,6 +715,7 @@ def test_overview_marks_the_automatically_chosen_strategies_active(
         ("crypto-donchian", False),
         ("halal-etf-trend", True),
         ("halal-multi-trend", False),
+        ("multi-asset-etf-trend-research", False),
         ("halal-etf-rotation", True),
     ]
     assert overview.plan is not None
@@ -986,7 +988,7 @@ def test_the_gate_counts_every_rule_and_variant_including_new_ones_the_lab_tried
     defined = len(STRATEGIES) + sum(
         len(lab.variants(spec)) - 1 for spec in STRATEGIES.values() if lab.variants(spec)
     )
-    assert automation.search().trials == defined == 24
+    assert automation.search().trials == defined == 31
     labels = ["200-day average", "300-day average"]
     automation.audit.record(
         "lab",

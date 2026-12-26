@@ -152,7 +152,14 @@ def test_every_finrl_feature_is_accounted_for_with_a_reason_when_not_used() -> N
 
 def test_the_sidecars_fixed_environment_is_isolated_from_our_secrets(tmp_path: Path) -> None:
     environment = sidecar.sealed_environment(tmp_path)
-    assert set(environment) == {"PATH", "HOME", "PYTHONHASHSEED", "OMP_NUM_THREADS"}
+    assert set(environment) == {
+        "PATH",
+        "HOME",
+        "PYTHONHASHSEED",
+        "OMP_NUM_THREADS",
+        "HF_HUB_OFFLINE",
+        "TRANSFORMERS_OFFLINE",
+    }
     assert not any("ALPACA" in key or "KEY" in key or "SECRET" in key for key in environment)
 
 

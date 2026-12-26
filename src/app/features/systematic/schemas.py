@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
@@ -222,6 +223,7 @@ class AutomationConfig(BaseModel):
 
 class RunRecord(BaseModel):
     time: datetime
+    target_batch_id: UUID | None = None
     strategies: list[StrategyName]
     mode: Mode
     status: Literal["ok", "skipped", "error", "halted"]

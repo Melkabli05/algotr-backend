@@ -2,6 +2,7 @@ import threading
 from contextlib import suppress
 from typing import Annotated
 
+import sqlalchemy as sa
 from cachetools import TTLCache
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel
@@ -23,6 +24,7 @@ from app.core.database import transaction
 from app.core.errors import RefusedError
 from app.core.limits import LimitStore
 from app.core.settings import get_settings
+from app.core.tables import decisions
 from app.core.types import Symbol
 from app.features.orders import estimate, gate, risk, rules, service, trail
 from app.features.orders.algo import AlgoDesk, AlgoNotFoundError
@@ -275,7 +277,7 @@ def create_order(
     """Queue an order for the trading node; every attempt, accepted or refused, is audited."""
     usage: dict[str, float] = {}
     cleaned_key = _clean_idempotency_key(idempotency_key)
-    payload = order.model_dump(exclude_none=True)
+    payload = order.model_dump(mode="json", exclude_none=True)
 
     def submit() -> Order:
         snapshot = risk.TradeSnapshot(trading, stocks, crypto, feed)
@@ -283,7 +285,27 @@ def create_order(
             if cleaned_key is not None:
                 existing = commands.by_idempotency_key(connection, cleaned_key)
                 if existing is not None:
+                    if existing.decision_id != order.decision_id:
+                        raise HTTPException(
+                            status_code=409, detail="Idempotency key belongs to another decision"
+                        )
                     return service.command_to_order(connection, existing)
+            if order.decision_id is not None:
+                decision = connection.execute(
+                    sa.select(decisions).where(decisions.c.id == order.decision_id)
+                ).one_or_none()
+                if (
+                    decision is None
+                    or not decision.authorized
+                    or decision.action != "authorize"
+                    or decision.instrument.upper() != order.symbol.upper()
+                    or order.side != "buy"
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Decision link requires a persisted authorized buy for this symbol",
+                    )
+                # The link is provenance only. Independent order checks still run below.
             pending: list[commands.Command] = []
             if order.side == "buy":
                 commands.lock_buy_checks(connection)
@@ -305,7 +327,12 @@ def create_order(
                 snapshot=snapshot,
                 pending_buys=pending,
             )
-            return service.place(connection, payload, idempotency_key=cleaned_key)
+            return service.place(
+                connection,
+                {key: value for key, value in payload.items() if key != "decision_id"},
+                idempotency_key=cleaned_key,
+                decision_id=order.decision_id,
+            )
 
     try:
         return trail.audited(

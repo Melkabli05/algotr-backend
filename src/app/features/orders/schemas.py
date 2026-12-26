@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
@@ -47,6 +48,7 @@ class Order(BaseModel):
 
 
 class OrderRequest(BaseModel):
+    decision_id: UUID | None = None
     symbol: Symbol
     side: Literal["buy", "sell"]
     type: OrderType

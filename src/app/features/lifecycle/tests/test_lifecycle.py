@@ -8,7 +8,14 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 
-from app.core.tables import lifecycle_events, strategies, strategy_decisions
+from app.core.tables import (
+    lifecycle_events,
+    node_fills,
+    node_orders,
+    shadow_orders,
+    strategies,
+    strategy_decisions,
+)
 from app.features.lifecycle import gates, service
 from app.features.lifecycle.gates import Track
 from app.features.lifecycle.router import get_lifecycle
@@ -217,12 +224,40 @@ def test_too_few_decisions_keep_it_validated(database: Engine) -> None:
     assert "of 30 days recorded" in lifecycle.state(ETF).gates[0].detail
 
 
+def shadow_fixture(database: Engine, days_ago: int) -> None:
+    day = (datetime.now(UTC) - timedelta(days=days_ago)).date()
+    closes = prices_of(uptrend)(STRATEGIES[ETF]).closes
+    price = float(closes.loc[pd.Timestamp(day), "SPUS"])
+    with database.begin() as connection:
+        connection.execute(
+            sa.insert(shadow_orders).values(
+                time=datetime(day.year, day.month, day.day, 15, tzinfo=UTC),
+                strategy=ETF,
+                symbol="SPUS",
+                side="buy",
+                qty=10_000 / price,
+                price=price,
+                source="arbiter",
+            )
+        )
+
+
+def test_shadow_without_forward_fills_cannot_start_canary(database: Engine) -> None:
+    lifecycle = Lifecycle(prices_of(uptrend))
+    lifecycle.bootstrap([])
+    put_in(database, ETF, "shadow", 45)
+    lifecycle.evaluate()
+    assert (stage_of(database, ETF).stage, lifecycle.capital(ETF)) == ("shadow", 0.0)
+    assert not lifecycle.state(ETF).gates[0].passed
+
+
 def test_a_good_month_in_shadow_starts_a_canary_at_a_tenth_of_the_capital(
     database: Engine,
 ) -> None:
     lifecycle = Lifecycle(prices_of(uptrend))
     lifecycle.bootstrap([])
     put_in(database, ETF, "shadow", 45)
+    shadow_fixture(database, 45)
 
     lifecycle.evaluate()
 
@@ -240,6 +275,7 @@ def test_a_canary_that_matches_its_shadow_for_sixty_days_waits_for_approval_to_g
     lifecycle = Lifecycle(prices_of(uptrend))
     lifecycle.bootstrap([])
     put_in(database, ETF, "shadow", 200)
+    shadow_fixture(database, 200)
     lifecycle.evaluate()
     with database.begin() as connection:
         connection.execute(
@@ -248,6 +284,38 @@ def test_a_canary_that_matches_its_shadow_for_sixty_days_waits_for_approval_to_g
             .values(time=datetime.now(UTC) - timedelta(days=90))
         )
     put_in(database, ETF, "canary", 90)
+    day = (datetime.now(UTC) - timedelta(days=90)).date()
+    price = float(prices_of(uptrend)(STRATEGIES[ETF]).closes.loc[pd.Timestamp(day), "SPUS"])
+    stamp = datetime(day.year, day.month, day.day, 15, tzinfo=UTC)
+    with database.begin() as connection:
+        connection.execute(
+            sa.insert(node_orders).values(
+                client_order_id="canary-fixture",
+                strategy_id=ETF,
+                instrument_id="SPUS.ALPACA",
+                side="buy",
+                order_type="market",
+                quantity=10_000 / price,
+                filled_qty=10_000 / price,
+                status="filled",
+                is_open=False,
+                is_closed=True,
+                created=stamp,
+                updated=stamp,
+            )
+        )
+        connection.execute(
+            sa.insert(node_fills).values(
+                trade_id="canary-fixture-fill",
+                client_order_id="canary-fixture",
+                instrument_id="SPUS.ALPACA",
+                side="buy",
+                quantity=10_000 / price,
+                price=price,
+                commission=0,
+                time=stamp,
+            )
+        )
 
     lifecycle.evaluate()
 
@@ -293,7 +361,7 @@ def test_a_person_can_move_a_strategy_with_a_reason(client: TestClient, api: Lif
 
 def test_the_stages_and_events_are_served(client: TestClient, api: Lifecycle) -> None:
     states = {item["name"]: item for item in client.get("/lifecycle").json()}
-    assert states[ETF]["stage"] == "live"
+    assert states[ETF]["stage"] == "research"
     assert states[ETF]["version"]["engine"] == service.ENGINE
     assert len(client.get("/lifecycle/events").json()) == len(STRATEGIES)
 

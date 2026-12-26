@@ -4,6 +4,7 @@ from collections.abc import Collection
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from threading import Lock
+from uuid import UUID
 
 import pandas as pd
 from alpaca.common.exceptions import APIError
@@ -177,10 +178,13 @@ class Automation:
         detail: str | None = None
         plan: Plan | None = None
         executed: list[ExecutedOrder] = []
+        batch: UUID | None = None
         with self.lock:
             try:
                 plan = self.plan([], config.allocation, flat=True)
-                executed = self._place(config, plan) if config.mode == "paper" else []
+                batch, executed = (
+                    self._place(config, plan) if config.mode == "paper" else (None, [])
+                )
                 self._remember(plan)
                 self._retarget(plan)
             except Exception as exc:
@@ -193,6 +197,7 @@ class Automation:
                 detail=detail or self.state.halted,
                 plan=plan,
                 executed=executed,
+                target_batch_id=batch,
             )
             self.state.runs = [*self.state.runs, record][-MAX_RUNS:]
             self._save()
@@ -503,7 +508,7 @@ class Automation:
                 plan = plan.model_copy(
                     update={"orders": [o for o in plan.orders if o.side == "sell"]}
                 )
-            executed = self._place(config, plan) if config.mode == "paper" else []
+            batch, executed = self._place(config, plan) if config.mode == "paper" else (None, [])
         except (NotEnoughHistoryError, rebalance.PlanError) as exc:
             return RunRecord(**base, status="skipped", detail=str(exc))
         except Exception as exc:
@@ -518,9 +523,14 @@ class Automation:
                 f"{config.max_drawdown:.0%} limit; positions were closed"
             )
             return RunRecord(
-                **base, status="halted", detail=self.state.halted, plan=plan, executed=executed
+                **base,
+                status="halted",
+                detail=self.state.halted,
+                plan=plan,
+                executed=executed,
+                target_batch_id=batch,
             )
-        return RunRecord(**base, status="ok", plan=plan, executed=executed)
+        return RunRecord(**base, status="ok", plan=plan, executed=executed, target_batch_id=batch)
 
     def _marks(self, symbols: Collection[str]) -> dict[str, float]:
         """Prices to value the books at: the account's latest, else the last daily close."""
@@ -596,13 +606,15 @@ class Automation:
             self._save()
         return self.state.book.drawdown >= config.max_drawdown
 
-    def _place(self, config: AutomationConfig, plan: Plan) -> list[ExecutedOrder]:
+    def _place(
+        self, config: AutomationConfig, plan: Plan
+    ) -> tuple[UUID | None, list[ExecutedOrder]]:
         """Strategies never place orders: the API's sources write targets for the node's arbiter,
         which nets them with the node's own strategies into the only orders sent."""
         if self.link is None:
-            return []
-        self.link.write(targets.api_targets(plan, ENSEMBLE))
-        return execution.with_prices(self.link.executed(datetime.now(UTC)), plan.orders)
+            return None, []
+        batch = self.link.write(targets.api_targets(plan, ENSEMBLE))
+        return batch, execution.with_prices(self.link.executed(batch), plan.orders)
 
     def _collect(self) -> bool:
         """Attach to each recent run the orders the arbiter sent for it, once they are done."""
@@ -610,9 +622,15 @@ class Automation:
             return False
         changed = False
         for run in self.state.runs[-COLLECTED_RUNS:]:
-            if run.mode != "paper" or run.executed or run.plan is None or run.status != "ok":
+            if (
+                run.mode != "paper"
+                or run.executed
+                or run.plan is None
+                or run.target_batch_id is None
+                or run.status not in ("ok", "halted")
+            ):
                 continue
-            found = self.link.executed(run.time)
+            found = self.link.executed(run.target_batch_id)
             if found:
                 run.executed = execution.with_prices(found, run.plan.orders)
                 changed = True

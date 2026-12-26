@@ -167,6 +167,7 @@ def place(
     source: Source = "manual",
     *,
     idempotency_key: str | None = None,
+    decision_id: UUID | None = None,
 ) -> Order:
     """Write the order as a command for the trading node; it reaches Alpaca only from there.
 
@@ -188,6 +189,7 @@ def place(
                 payload,
                 source,
                 idempotency_key=idempotency_key,
+                decision_id=decision_id,
             )
     except IntegrityError:
         if idempotency_key is None:

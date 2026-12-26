@@ -50,11 +50,13 @@ class Command(BaseModel):
     attempts: int
     client_order_id: str | None
     idempotency_key: str | None = None
+    decision_id: uuid.UUID | None = None
     result: dict[str, Any] | None
     error: str | None
 
 
 class CommandEvent(BaseModel):
+    id: int
     time: datetime
     status: str
     detail: dict[str, Any] | None
@@ -101,6 +103,7 @@ def submit(
     source: Source = "manual",
     *,
     idempotency_key: str | None = None,
+    decision_id: uuid.UUID | None = None,
 ) -> Command:
     """Write a command the trading node will carry out; durable before anything reaches Alpaca."""
     command_id = uuid.uuid4()
@@ -115,6 +118,7 @@ def submit(
             source=source,
             client_order_id=client_order_id,
             idempotency_key=idempotency_key,
+            decision_id=decision_id,
         )
         .returning(*order_commands.c)
     ).one()

@@ -22,6 +22,12 @@ order_commands = sa.Table(
     sa.Column("claimed_at", sa.DateTime(timezone=True)),
     sa.Column("client_order_id", sa.String(64), unique=True),
     sa.Column("idempotency_key", sa.String(128), unique=True),
+    sa.Column(
+        "decision_id",
+        UUID(as_uuid=True),
+        sa.ForeignKey(f"{PLATFORM}.decisions.id", name="fk_order_command_decision"),
+        index=True,
+    ),
     sa.Column("result", JSONB),
     sa.Column("error", sa.Text),
     sa.CheckConstraint(f"kind in {COMMAND_KINDS}", name="command_kind"),
@@ -323,6 +329,7 @@ arbiter_runs = sa.Table(
     sa.Column("notes", JSONB, nullable=False),
     sa.Column("orders", JSONB, nullable=False),
     sa.Column("command_id", UUID(as_uuid=True)),
+    sa.Column("target_batch_id", UUID(as_uuid=True), index=True),
     sa.Column("detail", sa.Text),
     schema=PLATFORM,
 )
@@ -351,6 +358,7 @@ autopilot = sa.Table(
     sa.Column("crypto", sa.Boolean, nullable=False),
     sa.Column("managed", JSONB, nullable=False, server_default="[]"),
     sa.Column("updated", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("target_batch_id", UUID(as_uuid=True)),
     sa.CheckConstraint("id = 1", name="one_autopilot"),
     schema=PLATFORM,
 )

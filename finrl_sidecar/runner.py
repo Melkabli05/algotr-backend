@@ -17,6 +17,7 @@ import warnings
 from importlib import metadata
 from pathlib import Path
 
+import challengers
 import numpy as np
 import pandas as pd
 
@@ -807,6 +808,11 @@ def task_selftest(job: dict) -> dict:
 
 
 TASKS = {
+    "challenger_panel": challengers.panel,
+    "challenger_forecast": challengers.forecast,
+    "challenger_events": challengers.events,
+    "challenger_recurrent": challengers.recurrent,
+    "challenger_ensemble": challengers.ensemble,
     "ai_walk_forward": task_ai_walk_forward,
     "ai_train": task_ai_train,
     "kronos_walk_forward": task_kronos_walk_forward,
